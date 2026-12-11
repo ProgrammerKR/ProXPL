@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
+#include <math.h>
 
 // SIMD Includes
 #if defined(_MSC_VER)
@@ -85,6 +87,19 @@ static int find_char_simd(const char* str, int len, char target) {
 #endif
 }
 
+static int find_bytes(const char* hay, int hayLen, const char* needle, int needleLen) {
+    if (needleLen == 0) return 0;
+    if (needleLen == 1) return find_char_simd(hay, hayLen, needle[0]);
+    if (needleLen > hayLen) return -1;
+    int limit = hayLen - needleLen;
+    for (int i = 0; i <= limit; i++) {
+        if (hay[i] == needle[0] && memcmp(hay + i, needle, (size_t)needleLen) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 // Helper to define native function in a module
 static void defineModuleFn(ObjModule* module, const char* name, NativeFn function) {
     ObjString* nameObj = copyString(name, (int)strlen(name));
@@ -100,10 +115,11 @@ static Value native_upper(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return NIL_VAL;
     
     ObjString* original = AS_STRING(args[0]);
-    char* buffer = (char*)malloc(original->length + 1);
+    char* buffer = (char*)malloc((size_t)original->length + 1);
+    if (!buffer) return NIL_VAL;
     
     for (int i = 0; i < original->length; i++) {
-        buffer[i] = toupper((unsigned char)original->chars[i]);
+        buffer[i] = (char)toupper((unsigned char)original->chars[i]);
     }
     buffer[original->length] = '\0';
     
@@ -117,10 +133,11 @@ static Value native_lower(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return NIL_VAL;
     
     ObjString* original = AS_STRING(args[0]);
-    char* buffer = (char*)malloc(original->length + 1);
+    char* buffer = (char*)malloc((size_t)original->length + 1);
+    if (!buffer) return NIL_VAL;
     
     for (int i = 0; i < original->length; i++) {
-        buffer[i] = tolower((unsigned char)original->chars[i]);
+        buffer[i] = (char)tolower((unsigned char)original->chars[i]);
     }
     buffer[original->length] = '\0';
     
@@ -181,15 +198,10 @@ static Value native_split(int argCount, Value* args) {
 
     int pos = 0;
     while (pos <= len) {
-        // For single-char delimiter use SIMD, otherwise strstr
+        // For single-char delimiter use SIMD, otherwise binary-safe find_bytes
         int next;
-        if (delLen == 1) {
-            int off = find_char_simd(str + pos, len - pos, del[0]);
-            next = (off == -1) ? -1 : pos + off;
-        } else {
-            const char* found = strstr(str + pos, del);
-            next = found ? (int)(found - str) : -1;
-        }
+        int off = find_bytes(str + pos, len - pos, del, delLen);
+        next = (off == -1) ? -1 : pos + off;
 
         int tokenLen = (next == -1) ? (len - pos) : (next - pos);
         Value token = OBJ_VAL(copyString(str + pos, tokenLen));
@@ -219,23 +231,26 @@ static Value native_replace(int argCount, Value* args) {
     const char* old = AS_CSTRING(args[1]);
     const char* new_str = AS_CSTRING(args[2]); 
     
+    int strLen = AS_STRING(args[0])->length;
     int oldLen = AS_STRING(args[1])->length;
     int newLen = AS_STRING(args[2])->length;
     
     if (oldLen == 0) return args[0];
     
-    const char* pos = strstr(str, old);
-    if (!pos) return args[0];
+    int off = find_bytes(str, strLen, old, oldLen);
+    if (off < 0) return args[0];
     
-    int prefixLen = (int)(pos - str);
-    int suffixLen = (int)strlen(pos + oldLen);
+    int prefixLen = off;
+    int suffixLen = strLen - off - oldLen;
+    if (newLen > INT_MAX - prefixLen - suffixLen) return NIL_VAL;
     int totalLen = prefixLen + newLen + suffixLen;
     
-    char* buffer = (char*)malloc(totalLen + 1);
+    char* buffer = (char*)malloc((size_t)totalLen + 1);
+    if (!buffer) return NIL_VAL;
     
-    memcpy(buffer, str, prefixLen);
-    memcpy(buffer + prefixLen, new_str, newLen);
-    memcpy(buffer + prefixLen + newLen, pos + oldLen, suffixLen);
+    memcpy(buffer, str, (size_t)prefixLen);
+    memcpy(buffer + prefixLen, new_str, (size_t)newLen);
+    memcpy(buffer + prefixLen + newLen, str + off + oldLen, (size_t)suffixLen);
     
     buffer[totalLen] = '\0';
     
@@ -250,16 +265,9 @@ static Value native_contains(int argCount, Value* args) {
         return BOOL_VAL(false);
     }
     
-    const char* str = AS_CSTRING(args[0]);
-    const char* substr = AS_CSTRING(args[1]);
-    
-    // Optim: If substr is 1 char, use SIMD
-    if (AS_STRING(args[1])->length == 1) {
-        int idx = find_char_simd(str, AS_STRING(args[0])->length, substr[0]);
-        return BOOL_VAL(idx != -1);
-    }
-    
-    return BOOL_VAL(strstr(str, substr) != NULL);
+    ObjString* hay = AS_STRING(args[0]);
+    ObjString* sub = AS_STRING(args[1]);
+    return BOOL_VAL(find_bytes(hay->chars, hay->length, sub->chars, sub->length) != -1);
 }
 
 // startswith(str, prefix)
@@ -268,11 +276,13 @@ static Value native_startswith(int argCount, Value* args) {
         return BOOL_VAL(false);
     }
     
+    int strLen = AS_STRING(args[0])->length;
     const char* str = AS_CSTRING(args[0]);
     const char* prefix = AS_CSTRING(args[1]);
     int prefixLen = AS_STRING(args[1])->length;
+    if (prefixLen > strLen) return BOOL_VAL(false);
     
-    return BOOL_VAL(strncmp(str, prefix, prefixLen) == 0);
+    return BOOL_VAL(memcmp(str, prefix, (size_t)prefixLen) == 0);
 }
 
 // endswith(str, suffix)
@@ -289,7 +299,7 @@ static Value native_endswith(int argCount, Value* args) {
     const char* str = AS_CSTRING(args[0]);
     const char* suffix = AS_CSTRING(args[1]);
     
-    return BOOL_VAL(strcmp(str + strLen - suffixLen, suffix) == 0);
+    return BOOL_VAL(memcmp(str + strLen - suffixLen, suffix, (size_t)suffixLen) == 0);
 }
 
 // substr(str, start, length)
@@ -300,17 +310,23 @@ static Value native_substr(int argCount, Value* args) {
     
     const char* str = AS_CSTRING(args[0]);
     int strLen = AS_STRING(args[0])->length;
-    int start = (int)AS_NUMBER(args[1]);
+    double startRaw = AS_NUMBER(args[1]);
+    if (!isfinite(startRaw)) return OBJ_VAL(copyString("", 0));
+    int start = (startRaw < (double)INT_MIN) ? INT_MIN
+              : (startRaw > (double)INT_MAX) ? INT_MAX
+              : (int)startRaw;
     
     if (start < 0) start = 0;
     if (start >= strLen) return OBJ_VAL(copyString("", 0));
     
     int length = strLen - start;
     if (argCount >= 3 && IS_NUMBER(args[2])) {
-        length = (int)AS_NUMBER(args[2]);
+        double lenRaw = AS_NUMBER(args[2]);
+        if (!isfinite(lenRaw) || lenRaw <= 0.0) return OBJ_VAL(copyString("", 0));
+        length = (lenRaw > (double)INT_MAX) ? INT_MAX : (int)lenRaw;
     }
     
-    if (start + length > strLen) {
+    if (length > strLen - start) {
         length = strLen - start;
     }
     
@@ -323,11 +339,15 @@ static Value native_substr(int argCount, Value* args) {
 static Value native_repeat(int argCount, Value* args) {
     if (argCount < 2 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) return NIL_VAL;
     ObjString* s = AS_STRING(args[0]);
-    int n = (int)AS_NUMBER(args[1]);
-    if (n <= 0) return OBJ_VAL(copyString("", 0));
+    double nRaw = AS_NUMBER(args[1]);
+    if (!isfinite(nRaw) || nRaw <= 0.0 || s->length == 0) return OBJ_VAL(copyString("", 0));
+    if (nRaw > (double)INT_MAX) return NIL_VAL;
+    int n = (int)nRaw;
+    if (n > INT_MAX / s->length) return NIL_VAL;
     int totalLen = s->length * n;
-    char* buf = (char*)malloc(totalLen + 1);
-    for (int i = 0; i < n; i++) memcpy(buf + i * s->length, s->chars, s->length);
+    char* buf = (char*)malloc((size_t)totalLen + 1);
+    if (!buf) return NIL_VAL;
+    for (int i = 0; i < n; i++) memcpy(buf + (size_t)i * (size_t)s->length, s->chars, (size_t)s->length);
     buf[totalLen] = '\0';
     Value result = OBJ_VAL(copyString(buf, totalLen));
     free(buf);
@@ -338,14 +358,18 @@ static Value native_repeat(int argCount, Value* args) {
 static Value native_pad_left(int argCount, Value* args) {
     if (argCount < 2 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) return args[0];
     ObjString* s = AS_STRING(args[0]);
-    int width = (int)AS_NUMBER(args[1]);
+    double wRaw = AS_NUMBER(args[1]);
+    if (!isfinite(wRaw)) return args[0];
+    if (wRaw >= (double)INT_MAX) return NIL_VAL;
+    int width = (wRaw < 0.0) ? 0 : (int)wRaw;
     char padCh = (argCount >= 3 && IS_STRING(args[2]) && AS_STRING(args[2])->length > 0)
                  ? AS_STRING(args[2])->chars[0] : ' ';
     if (s->length >= width) return args[0];
     int pad = width - s->length;
-    char* buf = (char*)malloc(width + 1);
-    memset(buf, padCh, pad);
-    memcpy(buf + pad, s->chars, s->length);
+    char* buf = (char*)malloc((size_t)width + 1);
+    if (!buf) return NIL_VAL;
+    memset(buf, padCh, (size_t)pad);
+    memcpy(buf + pad, s->chars, (size_t)s->length);
     buf[width] = '\0';
     Value result = OBJ_VAL(copyString(buf, width));
     free(buf);
@@ -356,14 +380,18 @@ static Value native_pad_left(int argCount, Value* args) {
 static Value native_pad_right(int argCount, Value* args) {
     if (argCount < 2 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) return args[0];
     ObjString* s = AS_STRING(args[0]);
-    int width = (int)AS_NUMBER(args[1]);
+    double wRaw = AS_NUMBER(args[1]);
+    if (!isfinite(wRaw)) return args[0];
+    if (wRaw >= (double)INT_MAX) return NIL_VAL;
+    int width = (wRaw < 0.0) ? 0 : (int)wRaw;
     char padCh = (argCount >= 3 && IS_STRING(args[2]) && AS_STRING(args[2])->length > 0)
                  ? AS_STRING(args[2])->chars[0] : ' ';
     if (s->length >= width) return args[0];
     int pad = width - s->length;
-    char* buf = (char*)malloc(width + 1);
-    memcpy(buf, s->chars, s->length);
-    memset(buf + s->length, padCh, pad);
+    char* buf = (char*)malloc((size_t)width + 1);
+    if (!buf) return NIL_VAL;
+    memcpy(buf, s->chars, (size_t)s->length);
+    memset(buf + s->length, padCh, (size_t)pad);
     buf[width] = '\0';
     Value result = OBJ_VAL(copyString(buf, width));
     free(buf);
@@ -374,12 +402,18 @@ static Value native_pad_right(int argCount, Value* args) {
 static Value native_count_occurrences(int argCount, Value* args) {
     if (argCount < 2 || !IS_STRING(args[0]) || !IS_STRING(args[1])) return NUMBER_VAL(0);
     const char* str = AS_CSTRING(args[0]);
+    int strLen = AS_STRING(args[0])->length;
     const char* sub = AS_CSTRING(args[1]);
     int subLen = AS_STRING(args[1])->length;
     if (subLen == 0) return NUMBER_VAL(0);
     int count = 0;
-    const char* p = str;
-    while ((p = strstr(p, sub)) != NULL) { count++; p += subLen; }
+    int pos = 0;
+    while (pos <= strLen - subLen) {
+        int off = find_bytes(str + pos, strLen - pos, sub, subLen);
+        if (off < 0) break;
+        count++;
+        pos += off + subLen;
+    }
     return NUMBER_VAL((double)count);
 }
 
@@ -387,7 +421,8 @@ static Value native_count_occurrences(int argCount, Value* args) {
 static Value native_str_reverse(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return NIL_VAL;
     ObjString* s = AS_STRING(args[0]);
-    char* buf = (char*)malloc(s->length + 1);
+    char* buf = (char*)malloc((size_t)s->length + 1);
+    if (!buf) return NIL_VAL;
     for (int i = 0; i < s->length; i++) buf[i] = s->chars[s->length - 1 - i];
     buf[s->length] = '\0';
     Value result = OBJ_VAL(copyString(buf, s->length));
@@ -400,12 +435,18 @@ static Value native_index_of(int argCount, Value* args) {
     if (argCount < 2 || !IS_STRING(args[0]) || !IS_STRING(args[1])) return NUMBER_VAL(-1);
     const char* str = AS_CSTRING(args[0]);
     const char* sub = AS_CSTRING(args[1]);
-    int from = (argCount >= 3 && IS_NUMBER(args[2])) ? (int)AS_NUMBER(args[2]) : 0;
+    int subLen = AS_STRING(args[1])->length;
     int len  = AS_STRING(args[0])->length;
-    if (from < 0) from = 0;
+    int from = 0;
+    if (argCount >= 3 && IS_NUMBER(args[2])) {
+        double rawFrom = AS_NUMBER(args[2]);
+        if (!isfinite(rawFrom)) return NUMBER_VAL(-1);
+        from = (rawFrom < 0.0) ? 0 : (rawFrom > (double)len ? len : (int)rawFrom);
+    }
+    if (subLen == 0) return NUMBER_VAL(from <= len ? (double)from : (double)len);
     if (from >= len) return NUMBER_VAL(-1);
-    const char* found = strstr(str + from, sub);
-    return found ? NUMBER_VAL((double)(found - str)) : NUMBER_VAL(-1);
+    int off = find_bytes(str + from, len - from, sub, subLen);
+    return (off >= 0) ? NUMBER_VAL((double)(from + off)) : NUMBER_VAL(-1);
 }
 
 // trim_left(str) / trim_right(str)
@@ -427,7 +468,7 @@ static Value native_trim_right(int argCount, Value* args) {
     return OBJ_VAL(copyString(str, end + 1));
 }
 
-ObjModule* create_std_str_module() {
+ObjModule* create_std_str_module(void) {
     ObjString* name = copyString("std.native.str", 14);
     push(&vm, OBJ_VAL(name));
     ObjModule* module = newModule(name);
