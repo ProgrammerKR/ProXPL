@@ -40,10 +40,13 @@ typedef struct {
 #define unlikely(x) (x)
 #endif
 
+#define VM_OPT_STACK_SIZE 2048
+
 /* Optimized dispatch; similar to vm_dispatch but with fast-paths and IC hooks */
 int vm_execute_optimized(const Chunk *chunk) {
+    if (!chunk || !chunk->code || chunk->count < 0) return -1;
     size_t ip = 0;
-    Value stack[2048];
+    Value stack[VM_OPT_STACK_SIZE];
     int sp = 0;
 
     /* small polymorphic inline cache for demonstration */
@@ -51,24 +54,22 @@ int vm_execute_optimized(const Chunk *chunk) {
     memset(icache, 0, sizeof(icache));
 
 #if defined(__GNUC__) || defined(__clang__)
-    /* ---------- Fix 1: build dispatch table ONCE before the loop ----------
-     * The original code re-assigned these pointers inside the loop on every
-     * iteration, wiping out the throughput gain of computed-goto dispatch.
-     * This single-time init gives the expected ~2x instruction-dispatch boost. */
-    static void *dispatch_table[256];
-    /* Fix 2: pre-fill every slot -> safe error handler, no NULL-jump UB */
-    for (int _i = 0; _i < 256; _i++) dispatch_table[_i] = &&do_INVALID;
-    dispatch_table[OP_NOP]      = &&do_NOP;
-    dispatch_table[OP_CONSTANT] = &&do_CONSTANT;
-    dispatch_table[OP_CALL]     = &&do_CALL;
-    dispatch_table[OP_ADD]      = &&do_ADD_FAST;
-    dispatch_table[OP_HALT]     = &&do_HALT;
-    /* Wire common arithmetic ops to the fast path */
-    dispatch_table[OP_SUBTRACT] = &&do_SUB_FAST;
-    dispatch_table[OP_MULTIPLY] = &&do_MUL_FAST;
-    dispatch_table[OP_DIVIDE]   = &&do_DIV_FAST;
-    dispatch_table[OP_RETURN]   = &&do_HALT;
-    dispatch_table[OP_POP]      = &&do_POP;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverride-init"
+    static void * const dispatch_table[256] = {
+        [0 ... 255]    = &&do_INVALID,
+        [OP_NOP]       = &&do_NOP,
+        [OP_CONSTANT]  = &&do_CONSTANT,
+        [OP_CALL]      = &&do_CALL,
+        [OP_ADD]       = &&do_ADD_FAST,
+        [OP_HALT]      = &&do_HALT,
+        [OP_SUBTRACT]  = &&do_SUB_FAST,
+        [OP_MULTIPLY]  = &&do_MUL_FAST,
+        [OP_DIVIDE]    = &&do_DIV_FAST,
+        [OP_RETURN]    = &&do_HALT,
+        [OP_POP]       = &&do_POP
+    };
+#pragma GCC diagnostic pop
 #define DISPATCH() goto *dispatch_table[op]
 #else
 #define DISPATCH() goto dispatch_switch
@@ -85,10 +86,7 @@ int vm_execute_optimized(const Chunk *chunk) {
         do_NOP: { continue; }
 
         do_CONSTANT: {
-            size_t read = 0;
-            // NOTE: OP_CONSTANT usually takes a 1-byte operand in current bytecode.h, 
-            // but for safety/flexibility let's assume standard handling or check logic.
-            // If OpCode says OP_CONSTANT uses 1 byte index:
+            if (unlikely(ip >= (size_t)chunk->count || sp >= VM_OPT_STACK_SIZE)) return -1;
             uint8_t idx = chunk->code[ip++];
             stack[sp++] = consttable_get(chunk, (size_t)idx);
             continue;
@@ -134,10 +132,11 @@ int vm_execute_optimized(const Chunk *chunk) {
             if (ent->site_pc == (uint32_t)saved_ip && ent->native_ptr) {
                 ent->hit_count++;
                 /* call native_ptr directly (demo only) */
-                typedef Value (*native_fn)(Value*, int);
+                typedef Value (*native_fn)(int, Value*);
                 native_fn fn = (native_fn)ent->native_ptr;
-                Value ret = fn(&stack[sp-argc], (int)argc);
+                Value ret = fn((int)argc, &stack[sp - argc]);
                 sp -= (argc + 1); // Pop callee too
+                if (unlikely(sp >= VM_OPT_STACK_SIZE)) return -1;
                 stack[sp++] = ret; continue;
             }
 
@@ -207,40 +206,64 @@ int vm_execute_optimized(const Chunk *chunk) {
 
 #else
         switch (op) {
+            case OP_NOP: break;
+            case OP_POP: if (sp > 0) sp--; break;
             case OP_CONSTANT: {
+                if (ip >= (size_t)chunk->count || sp >= VM_OPT_STACK_SIZE) return -1;
                 uint8_t idx = chunk->code[ip++];
                 stack[sp++] = consttable_get(chunk, (size_t)idx);
             } break;
             case OP_ADD: {
-                if (sp<2) return -1; Value b = stack[--sp]; Value a = stack[--sp];
+                if (sp < 2) return -1; Value b = stack[--sp]; Value a = stack[--sp];
                 if (IS_NUMBER(a) && IS_NUMBER(b)) { 
                     stack[sp++] = NUMBER_VAL(AS_NUMBER(a) + AS_NUMBER(b)); 
-                } else { fprintf(stderr,"slow path: non-number add\n"); return -1; }
+                } else { fprintf(stderr, "slow path: non-number add\n"); return -1; }
+            } break;
+            case OP_SUBTRACT: {
+                if (sp < 2) return -1; Value b = stack[--sp]; Value a = stack[--sp];
+                if (IS_NUMBER(a) && IS_NUMBER(b)) {
+                    stack[sp++] = NUMBER_VAL(AS_NUMBER(a) - AS_NUMBER(b));
+                } else { fprintf(stderr, "slow path: non-number subtract\n"); return -1; }
+            } break;
+            case OP_MULTIPLY: {
+                if (sp < 2) return -1; Value b = stack[--sp]; Value a = stack[--sp];
+                if (IS_NUMBER(a) && IS_NUMBER(b)) {
+                    stack[sp++] = NUMBER_VAL(AS_NUMBER(a) * AS_NUMBER(b));
+                } else { fprintf(stderr, "slow path: non-number multiply\n"); return -1; }
+            } break;
+            case OP_DIVIDE: {
+                if (sp < 2) return -1; Value b = stack[--sp]; Value a = stack[--sp];
+                if (IS_NUMBER(a) && IS_NUMBER(b)) {
+                    if (AS_NUMBER(b) == 0.0) { fprintf(stderr, "runtime error: division by zero\n"); return -1; }
+                    stack[sp++] = NUMBER_VAL(AS_NUMBER(a) / AS_NUMBER(b));
+                } else { fprintf(stderr, "slow path: non-number divide\n"); return -1; }
             } break;
             case OP_CALL: {
-                if (ip>=(size_t)chunk->count) return -1; 
+                if (ip >= (size_t)chunk->count) return -1; 
                 uint8_t argc = chunk->code[ip++];
                 if (sp < argc + 1) return -1;
                 Value callee = stack[sp - 1 - argc];
                 
-                if (IS_STRING(callee) && strcmp(AS_CSTRING(callee),"print")==0) {
-                    for (int i=(int)argc-1;i>=0;--i){ 
-                        Value arg=stack[--sp]; 
+                if (IS_STRING(callee) && strcmp(AS_CSTRING(callee), "print") == 0) {
+                    for (int i = (int)argc - 1; i >= 0; --i) { 
+                        Value arg = stack[--sp]; 
                         if (IS_STRING(arg)) fputs(AS_CSTRING(arg), stdout); 
-                        else if (IS_NUMBER(arg)) printf("%g",AS_NUMBER(arg)); 
-                        else fputs("<obj>",stdout); 
+                        else if (IS_NUMBER(arg)) printf("%g", AS_NUMBER(arg)); 
+                        else fputs("<obj>", stdout); 
                         if (i) putchar(' ');
                     } 
                     putchar('\n'); 
                     sp--; // Pop callee
+                    if (sp >= VM_OPT_STACK_SIZE) return -1;
                     stack[sp++] = NIL_VAL; 
                     break;
                 }
-                fprintf(stderr,"unsupported call target\n"); return -1;
+                fprintf(stderr, "unsupported call target\n"); return -1;
             }
-            case OP_HALT: return 0;
+            case OP_RETURN:
+            case OP_HALT:
+                return 0;
             default:
-                /* switch fallback: same safe error path */
                 fprintf(stderr, "[vm_core_opt] unrecognized opcode 0x%02X at ip=%zu\n",
                         op, ip - 1);
                 return -1;
