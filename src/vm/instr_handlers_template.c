@@ -54,6 +54,7 @@ int handle_push_const(VMState *vm, uint64_t const_idx) {
 }
 
 int handle_call_const(VMState *vm, uint64_t const_idx, uint8_t argc) {
+    if (!vm || !vm->chunk || vm->sp < (int)argc) return -1;
     /* Simplified: call a native function by string name only (for template) */
     Value callee = consttable_get(vm->chunk, (size_t)const_idx);
     if (IS_STRING(callee) && strcmp(AS_CSTRING(callee), "print")==0) {
@@ -76,6 +77,7 @@ int handle_call_const(VMState *vm, uint64_t const_idx, uint8_t argc) {
 }
 
 int handle_add_stack(VMState *vm) {
+    if (!vm || vm->sp < 2) return -1;
     Value b = handler_pop(vm);
     Value a = handler_pop(vm);
     if (IS_NUMBER(a) && IS_NUMBER(b)) {
@@ -88,14 +90,15 @@ int handle_add_stack(VMState *vm) {
 
 /* Register ops example */
 int handle_load_reg(VMState *vm, uint8_t dest_reg, uint8_t src_reg) {
-    if (dest_reg >= MAX_REGS || src_reg >= MAX_REGS) return -1;
+    if (!vm || dest_reg >= MAX_REGS || src_reg >= MAX_REGS) return -1;
     vm->regs[dest_reg] = vm->regs[src_reg];
     return 0;
 }
 
 int handle_store_reg(VMState *vm, uint8_t dest_reg, uint8_t src_reg) {
-    if (dest_reg >= MAX_REGS || src_reg >= MAX_REGS) return -1;
-    vm->regs[dest_reg] = vm->regs[src_reg];
+    if (!vm || dest_reg >= MAX_REGS || src_reg >= MAX_REGS || vm->sp <= 0) return -1;
+    (void)src_reg;
+    vm->regs[dest_reg] = handler_pop(vm);
     return 0;
 }
 
@@ -103,9 +106,11 @@ int handle_store_reg(VMState *vm, uint8_t dest_reg, uint8_t src_reg) {
    Example for JMP (relative sleb128 offset):
 */
 int handle_jmp(VMState *vm, int64_t rel_offset) {
-    /* vm->ip is expected to be at next instruction already; adjust */
-    if ((int64_t)vm->ip + rel_offset < 0) return -1;
-    vm->ip = (size_t)((int64_t)vm->ip + rel_offset);
+    if (!vm || !vm->chunk) return -1;
+    if (rel_offset > 0 && vm->ip > (size_t)INT64_MAX - (size_t)rel_offset) return -1;
+    int64_t target = (int64_t)vm->ip + rel_offset;
+    if (target < 0 || target > (int64_t)vm->chunk->count) return -1;
+    vm->ip = (size_t)target;
     return 0;
 }
 
