@@ -52,11 +52,23 @@ ObjUpvalue *captureUpvalue(Value *local, VM *pVM) {
 
 void defineMethod(ObjString *name, VM *pVM) {
   Value method = peek(pVM, 0);
-  ObjClass *klass = AS_CLASS(peek(pVM, 1));
-  if (IS_CLOSURE(method)) {
+  Value target = peek(pVM, 1);
+  if (IS_CLASS(target)) {
+    ObjClass *klass = AS_CLASS(target);
+    if (IS_CLOSURE(method)) {
       AS_CLOSURE(method)->function->ownerClass = klass;
+    }
+    tableSet(&klass->methods, name, method);
+  } else if (IS_INTERFACE(target)) {
+    ObjInterface *iface = AS_INTERFACE(target);
+    tableSet(&iface->methods, name, method);
+  } else if (IS_LAYER(target)) {
+    ObjLayer *layer = AS_LAYER(target);
+    tableSet(&layer->methods, name, method);
+  } else {
+    runtimeError(pVM, "Invalid target for method definition.");
+    return;
   }
-  tableSet(&klass->methods, name, method);
   pop(pVM);
 }
 
@@ -67,9 +79,14 @@ bool bindMethod(struct ObjClass *klass, ObjString *name, VM *pVM) {
     return false;
   }
 
-  ObjBoundMethod *bound = newBoundMethod(peek(pVM, 0), AS_CLOSURE(method));
-  pop(pVM);
-  push(pVM, OBJ_VAL(bound));
+  if (IS_CLOSURE(method)) {
+    ObjBoundMethod *bound = newBoundMethod(peek(pVM, 0), AS_CLOSURE(method));
+    pop(pVM);
+    push(pVM, OBJ_VAL(bound));
+  } else {
+    pop(pVM);
+    push(pVM, method);
+  }
   return true;
 }
 
@@ -107,7 +124,10 @@ bool callValue(Value callee, int argCount, VM *pVM) {
       pVM->stackTop[-argCount - 1] = OBJ_VAL(newInstance(klass));
       Value initializer;
       if (tableGet(&klass->methods, pVM->initString, &initializer)) {
-        return call(AS_CLOSURE(initializer), argCount, pVM);
+        if (IS_CLOSURE(initializer)) {
+          return call(AS_CLOSURE(initializer), argCount, pVM);
+        }
+        return callValue(initializer, argCount, pVM);
       } else if (argCount != 0) {
         runtimeError(pVM, "Expected 0 arguments but got %d.", argCount);
         return false;
@@ -118,7 +138,9 @@ bool callValue(Value callee, int argCount, VM *pVM) {
       return call(AS_CLOSURE(callee), argCount, pVM);
     case OBJ_NATIVE: {
       NativeFn native = AS_NATIVE(callee);
+      pVM->hadRuntimeError = false;
       Value result = native(argCount, pVM->stackTop - argCount);
+      if (pVM->hadRuntimeError) return false;
       pVM->stackTop -= argCount + 1;
       push(pVM, result);
       return true;
@@ -138,7 +160,11 @@ bool invokeFromClass(struct ObjClass *klass, ObjString *name,
     runtimeError(pVM, "Undefined property '%s'.", name->chars);
     return false;
   }
-  return call(AS_CLOSURE(method), argCount, pVM);
+  if (IS_CLOSURE(method)) {
+    return call(AS_CLOSURE(method), argCount, pVM);
+  }
+  pVM->stackTop[-argCount - 1] = method;
+  return callValue(method, argCount, pVM);
 }
 
 bool invoke(ObjString *name, int argCount, VM *pVM) {
@@ -166,9 +192,19 @@ bool invoke(ObjString *name, int argCount, VM *pVM) {
 
 void appendToList(ObjList* list, Value value) {
     if (list->capacity < list->count + 1) {
+        extern VM vm;
+        bool rooted = (vm.stackTop != NULL && vm.stackTop >= vm.stack && (vm.stackTop + 2) <= (vm.stack + STACK_MAX));
+        if (rooted) {
+            push(&vm, OBJ_VAL(list));
+            push(&vm, value);
+        }
         int oldCapacity = list->capacity;
         list->capacity = GROW_CAPACITY(oldCapacity);
         list->items = GROW_ARRAY(Value, list->items, oldCapacity, list->capacity);
+        if (rooted) {
+            pop(&vm);
+            pop(&vm);
+        }
     }
     list->items[list->count++] = value;
 }
