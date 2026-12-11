@@ -110,12 +110,13 @@ extern "C" {
 #endif
 
 // Constructor functions
-IRModule* createIRModule();
+IRModule* createIRModule(void);
 IRFunction* createIRFunction(const char* name, bool isAsync);
 IRBasicBlock* createIRBasicBlock(IRFunction* func);
 IRInstruction* createIRInstruction(IROpcode opcode, int result);
 void addOperand(IRInstruction* instr, IROperand op);
 
+IRModule* generateSSA_IR(StmtList* program);
 void computeCFGLinks(IRFunction* func);
 void dumpIR(IRModule* module);
 void freeIRModule(IRModule* module);
