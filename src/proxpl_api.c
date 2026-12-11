@@ -17,10 +17,15 @@
 #include "../include/bytecode.h"
 #include "../include/common.h"
 #include "../include/file_utils.h"
+#include "../include/scanner.h"
+#include "../include/parser.h"
+#include "../include/optimizer.h"
 
 void proxpl_vm_init(VM *pvm) {
     if (pvm == NULL) return;
-    // Note: ProXPL maintains local VM state in the provided pointer.
+    if (pvm != &vm && vm.stackTop == NULL) {
+        initVM(&vm);
+    }
     initVM(pvm); 
 }
 
@@ -30,11 +35,9 @@ void proxpl_vm_free(VM *pvm) {
 }
 
 InterpretResult proxpl_interpret_chunk(VM *pvm, const Chunk *chunk) {
-    (void)pvm; (void)chunk;
-    // Interpreting raw chunks requires bypassing the compiler pipeline.
-    // This is currently unsupported as it skips essential optimization and safety passes.
-    fprintf(stderr, "API Error: interpreting raw chunks is not supported in this version.\n");
-    return INTERPRET_RUNTIME_ERROR;
+    if (pvm == NULL || chunk == NULL) return INTERPRET_RUNTIME_ERROR;
+    Chunk copy = *chunk;
+    return interpretChunk(pvm, &copy);
 }
 
 InterpretResult proxpl_interpret_file(VM *pvm, const char *path) {
@@ -42,10 +45,47 @@ InterpretResult proxpl_interpret_file(VM *pvm, const char *path) {
     char* source = readFile(path);
     if (source == NULL) return INTERPRET_COMPILE_ERROR;
 
-    // Pass the source string to interpret
-    InterpretResult result = interpret(pvm, source);
-    
     trackSource(pvm, source);
+    pvm->source = source;
+
+    Scanner scanner;
+    initScanner(&scanner, source);
+    int cap = 1024;
+    Token* tokens = (Token*)malloc(sizeof(Token) * (size_t)cap);
+    if (!tokens) return INTERPRET_COMPILE_ERROR;
+
+    int count = 0;
+    bool scanError = false;
+    for (;;) {
+        Token t = scanToken(&scanner);
+        if (count >= cap) {
+            cap *= 2;
+            Token* nb = (Token*)realloc(tokens, sizeof(Token) * (size_t)cap);
+            if (!nb) { free(tokens); return INTERPRET_COMPILE_ERROR; }
+            tokens = nb;
+        }
+        tokens[count++] = t;
+        if (t.type == TOKEN_ERROR) { scanError = true; break; }
+        if (t.type == TOKEN_EOF) break;
+    }
+    if (scanError) {
+        free(tokens);
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    Parser parser;
+    initParser(&parser, tokens, count, source);
+    StmtList* statements = parse(&parser);
+    if (parser.hadError || statements == NULL) {
+        if (statements) freeStmtList(statements);
+        free(tokens);
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    optimizeAST(statements);
+    InterpretResult result = interpretAST(pvm, statements);
+    freeStmtList(statements);
+    free(tokens);
     return result;
 }
 
