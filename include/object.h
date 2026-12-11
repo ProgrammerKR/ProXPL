@@ -201,8 +201,9 @@ struct ObjDictionary {
 typedef struct ObjForeign {
   Obj obj;
   ObjString* name;
-  void* library; // dlopen/LoadLibrary handle
+  void* library; // dlopen/LoadLibrary handle or native resource pointer
   void* function; // dlsym/GetProcAddress pointer
+  void (*finalizer)(void*); // Optional destructor for native resources
 } ObjForeign;
 
 typedef struct ObjTask ObjTask;
@@ -298,7 +299,7 @@ extern "C" {
 
 ObjString *takeString(char *chars, int length);
 ObjString *copyString(const char *chars, int length);
-ObjFunction *newFunction();
+ObjFunction *newFunction(void);
 ObjNative *newNative(NativeFn function);
 
 ObjModule *newModule(ObjString *name);
@@ -312,15 +313,13 @@ struct ObjBoundMethod *newBoundMethod(Value receiver, ObjClosure *method);
 ObjIntent *newIntent(ObjString *name, int paramCount);
 void intentAddResolver(ObjIntent* intent, ObjClosure* resolver);
 ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler);
-struct ObjList *newList();
-struct ObjDictionary *newDictionary();
+struct ObjList *newList(void);
+struct ObjDictionary *newDictionary(void);
 ObjForeign *newForeign(ObjString* name, void* library, void* function);
 struct ObjTask *newTask(void* hdl, ResumeFn resume);
 ObjTensor *newTensor(int dimCount, int *dims, double *data);
 ObjContext *newContext(ObjString *name);
 ObjLayer *newLayer(ObjString *name);
-ObjIntent *newIntent(ObjString *name, int paramCount);
-ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler);
 
 ObjActor *newActor(ObjString *name);
 ObjChannel *newChannel(int capacity);
