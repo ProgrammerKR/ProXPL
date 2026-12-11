@@ -15,7 +15,7 @@ static Expr* foldBinary(Expr* expr) {
     Expr* l = expr->as.binary.left;
     Expr* r = expr->as.binary.right;
 
-    if (l->type == EXPR_LITERAL && r->type == EXPR_LITERAL) {
+    if (l && r && l->type == EXPR_LITERAL && r->type == EXPR_LITERAL) {
         Value lv = l->as.literal.value;
         Value rv = r->as.literal.value;
 
@@ -25,19 +25,24 @@ static Expr* foldBinary(Expr* expr) {
             const char* op = expr->as.binary.operator;
 
             Value res = NIL_VAL;
-            bool folded = true;
+            bool folded = op != NULL;
 
-            if (strcmp(op, "+") == 0) res = NUMBER_VAL(a + b);
-            else if (strcmp(op, "-") == 0) res = NUMBER_VAL(a - b);
-            else if (strcmp(op, "*") == 0) res = NUMBER_VAL(a * b);
-            else if (strcmp(op, "/") == 0) res = NUMBER_VAL(a / b);
-            else if (strcmp(op, "<") == 0) res = BOOL_VAL(a < b);
-            else if (strcmp(op, ">") == 0) res = BOOL_VAL(a > b);
-            else if (strcmp(op, "<=") == 0) res = BOOL_VAL(a <= b);
-            else if (strcmp(op, ">=") == 0) res = BOOL_VAL(a >= b);
-            else if (strcmp(op, "==") == 0) res = BOOL_VAL(a == b);
-            else if (strcmp(op, "!=") == 0) res = BOOL_VAL(a != b);
-            else folded = false;
+            if (op) {
+                if (strcmp(op, "+") == 0) res = NUMBER_VAL(a + b);
+                else if (strcmp(op, "-") == 0) res = NUMBER_VAL(a - b);
+                else if (strcmp(op, "*") == 0) res = NUMBER_VAL(a * b);
+                else if (strcmp(op, "/") == 0) {
+                    if (b == 0.0) folded = false;
+                    else res = NUMBER_VAL(a / b);
+                }
+                else if (strcmp(op, "<") == 0) res = BOOL_VAL(a < b);
+                else if (strcmp(op, ">") == 0) res = BOOL_VAL(a > b);
+                else if (strcmp(op, "<=") == 0) res = BOOL_VAL(a <= b);
+                else if (strcmp(op, ">=") == 0) res = BOOL_VAL(a >= b);
+                else if (strcmp(op, "==") == 0) res = BOOL_VAL(a == b);
+                else if (strcmp(op, "!=") == 0) res = BOOL_VAL(a != b);
+                else folded = false;
+            }
 
             if (folded) {
                 free(expr->as.binary.operator);
@@ -57,12 +62,13 @@ static Expr* foldUnary(Expr* expr) {
     expr->as.unary.right = foldExpr(expr->as.unary.right);
     Expr* r = expr->as.unary.right;
 
-    if (r->type == EXPR_LITERAL) {
+    if (r && r->type == EXPR_LITERAL && expr->as.unary.operator) {
         Value rv = r->as.literal.value;
         const char* op = expr->as.unary.operator;
 
         if (strcmp(op, "-") == 0 && IS_NUMBER(rv)) {
             free(expr->as.unary.operator);
+            expr->as.unary.operator = NULL;
             expr->type = EXPR_LITERAL;
             expr->as.literal.value = NUMBER_VAL(-AS_NUMBER(rv));
             freeExpr(r);
@@ -71,6 +77,7 @@ static Expr* foldUnary(Expr* expr) {
             // isFalsey logic
             bool res = IS_NIL(rv) || (IS_BOOL(rv) && !AS_BOOL(rv));
             free(expr->as.unary.operator);
+            expr->as.unary.operator = NULL;
             expr->type = EXPR_LITERAL;
             expr->as.literal.value = BOOL_VAL(res);
             freeExpr(r);
@@ -89,9 +96,10 @@ static Expr* foldExpr(Expr* expr) {
         case EXPR_UNARY: return foldUnary(expr);
         case EXPR_GROUPING: 
             expr->as.grouping.expression = foldExpr(expr->as.grouping.expression);
-            if (expr->as.grouping.expression->type == EXPR_LITERAL) {
+            if (expr->as.grouping.expression && expr->as.grouping.expression->type == EXPR_LITERAL) {
                 Expr* inner = expr->as.grouping.expression;
-                FREE(Expr, expr);
+                expr->as.grouping.expression = NULL;
+                freeExpr(expr);
                 return inner;
             }
             return expr;
@@ -124,7 +132,7 @@ static void foldStmt(Stmt* stmt) {
             break;
         case STMT_IF:
             stmt->as.if_stmt.condition = foldExpr(stmt->as.if_stmt.condition);
-            if (stmt->as.if_stmt.condition->type == EXPR_LITERAL) {
+            if (stmt->as.if_stmt.condition && stmt->as.if_stmt.condition->type == EXPR_LITERAL) {
                 Value cond = stmt->as.if_stmt.condition->as.literal.value;
                 bool is_true = !IS_NIL(cond) && (!IS_BOOL(cond) || AS_BOOL(cond));
                 if (is_true) {
@@ -142,7 +150,7 @@ static void foldStmt(Stmt* stmt) {
             break;
         case STMT_WHILE:
             stmt->as.while_stmt.condition = foldExpr(stmt->as.while_stmt.condition);
-            if (stmt->as.while_stmt.condition->type == EXPR_LITERAL) {
+            if (stmt->as.while_stmt.condition && stmt->as.while_stmt.condition->type == EXPR_LITERAL) {
                 Value cond = stmt->as.while_stmt.condition->as.literal.value;
                 bool is_true = !IS_NIL(cond) && (!IS_BOOL(cond) || AS_BOOL(cond));
                 if (!is_true) {
