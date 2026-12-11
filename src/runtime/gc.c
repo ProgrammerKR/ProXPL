@@ -24,6 +24,11 @@
 // Access the global VM instance
 extern VM vm;
 
+extern void markSchedulerRoots(void);
+extern void markSupervisorRoots(void);
+
+static bool gcInProgress = false;
+
 void initGC(VM* pvm) {
     pvm->grayCount = 0;
     pvm->grayCapacity = 0;
@@ -35,6 +40,9 @@ void initGC(VM* pvm) {
 void* reallocate(void* pointer, size_t oldSize, size_t newSize) {
     if (newSize > oldSize) {
         vm.bytesAllocated += (newSize - oldSize);
+        if (vm.metrics.profileMode && vm.bytesAllocated > vm.metrics.peakMemory) {
+            vm.metrics.peakMemory = vm.bytesAllocated;
+        }
     } else {
         size_t diff = oldSize - newSize;
         if (vm.bytesAllocated >= diff) {
@@ -44,7 +52,7 @@ void* reallocate(void* pointer, size_t oldSize, size_t newSize) {
         }
     }
     
-    if (newSize > oldSize) {
+    if (newSize > oldSize && !gcInProgress) {
 #ifdef DEBUG_STRESS_GC
         collectGarbage(&vm);
 #endif
@@ -115,6 +123,7 @@ static void blackenObject(Obj* object) {
         case OBJ_FUNCTION: {
             ObjFunction* function = (ObjFunction*)object;
             markObject((Obj*)function->name);
+            markObject((Obj*)function->ownerClass);
             markArray(&function->chunk.constants);
             break;
         }
@@ -245,7 +254,7 @@ static void blackenObject(Obj* object) {
     }
 }
 
-static void markRoots() {
+static void markRoots(void) {
     for (Value* slot = vm.stack; slot < vm.stackTop; slot++) {
         markValue(*slot);
     }
@@ -262,10 +271,12 @@ static void markRoots() {
     for (int i = 0; i < vm.activeContextCount; i++) {
         markObject((Obj*)vm.activeContextStack[i]);
     }
+    markSchedulerRoots();
+    markSupervisorRoots();
     markCompilerRoots();
 }
 
-static void traceReferences() {
+static void traceReferences(void) {
     while (vm.grayCount > 0) {
         Obj* object = vm.grayStack[--vm.grayCount];
         if (object != NULL) blackenObject(object);
@@ -301,15 +312,9 @@ static void freeObject(Obj* object) {
         }
         case OBJ_FOREIGN: {
             ObjForeign* foreign = (ObjForeign*)object;
-            if (foreign->name != NULL && strcmp(foreign->name->chars, "Buffer") == 0 && foreign->library != NULL) {
-                typedef struct {
-                    uint8_t* data;
-                    int size;
-                    int capacity;
-                } ProxBufHeader;
-                ProxBufHeader* b = (ProxBufHeader*)foreign->library;
-                if (b->data) free(b->data);
-                free(b);
+            if (foreign->finalizer != NULL && foreign->library != NULL) {
+                foreign->finalizer(foreign->library);
+                foreign->library = NULL;
             }
             FREE(ObjForeign, object);
             break;
@@ -406,9 +411,9 @@ static void freeObject(Obj* object) {
             ObjActor* actor = (ObjActor*)object;
             freeTable(&actor->fields);
             ObjMessage *msg = actor->mailboxHead;
-            while(msg != NULL) {
+            while (msg != NULL) {
                 ObjMessage *next = msg->next;
-                FREE(ObjMessage, msg);
+                free(msg);
                 msg = next;
             }
             FREE(ObjActor, object);
@@ -428,7 +433,7 @@ static void freeObject(Obj* object) {
     }
 }
 
-static void sweep() {
+static void sweep(void) {
     Obj* previous = NULL;
     Obj* object = vm.objects;
     
@@ -452,8 +457,9 @@ static void sweep() {
 }
 
 void collectGarbage(VM* vm_ptr) {
-    if (vm_ptr != &vm) { 
-    }
+    (void)vm_ptr;
+    if (gcInProgress) return;
+    gcInProgress = true;
     
     if (vm.metrics.profileMode) {
         vm.metrics.gcCycles++;
@@ -461,12 +467,9 @@ void collectGarbage(VM* vm_ptr) {
 
 #ifdef DEBUG_LOG_GC
     printf("-- gc begin\n");
-#endif
     size_t before = vm.bytesAllocated;
-
-#ifdef _WIN32
-    // Basic cross-platform timing could be added here; using a simple clock() for now
 #endif
+
     clock_t start_time = clock();
 
     markRoots();
@@ -477,6 +480,9 @@ void collectGarbage(VM* vm_ptr) {
     sweep();
     
     vm.nextGC = vm.bytesAllocated * GC_HEAP_GROW_FACTOR;
+    if (vm.nextGC < 1024 * 1024) {
+        vm.nextGC = 1024 * 1024;
+    }
 
     if (vm.metrics.profileMode) {
         clock_t end_time = clock();
@@ -488,6 +494,7 @@ void collectGarbage(VM* vm_ptr) {
     printf("   collected %zu bytes (from %zu to %zu) next at %zu\n",
            before - vm.bytesAllocated, before, vm.bytesAllocated, vm.nextGC);
 #endif
+    gcInProgress = false;
 }
 
 void freeObjects(VM* vm_ptr) {
@@ -503,4 +510,6 @@ void freeObjects(VM* vm_ptr) {
     vm.bytesAllocated = 0;
     free(vm.grayStack);
     vm.grayStack = NULL;
+    vm.grayCount = 0;
+    vm.grayCapacity = 0;
 }
