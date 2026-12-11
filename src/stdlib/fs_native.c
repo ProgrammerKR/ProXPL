@@ -62,12 +62,18 @@ static Value fs_read_file(int argCount, Value* args) {
     FILE* file = fopen(path, "rb");
     if (!file) return NIL_VAL;
     
-    fseek(file, 0L, SEEK_END);
+    if (fseek(file, 0L, SEEK_END) != 0) {
+        fclose(file);
+        return NIL_VAL;
+    }
 #ifdef _WIN32
     long long fileSizeLL = _ftelli64(file);
-    size_t fileSize = (fileSizeLL > 0) ? (size_t)fileSizeLL : 0;
+    if (fileSizeLL < 0) { fclose(file); return NIL_VAL; }
+    size_t fileSize = (size_t)fileSizeLL;
 #else
-    size_t fileSize = (size_t)ftell(file);
+    long fileSizeL = ftell(file);
+    if (fileSizeL < 0) { fclose(file); return NIL_VAL; }
+    size_t fileSize = (size_t)fileSizeL;
 #endif
     rewind(file);
     
@@ -81,7 +87,9 @@ static Value fs_read_file(int argCount, Value* args) {
     buffer[bytesRead] = '\0';
     fclose(file);
     
-    return OBJ_VAL(takeString(buffer, (int)bytesRead));
+    ObjString* res = copyString(buffer, (int)bytesRead);
+    free(buffer);
+    return OBJ_VAL(res);
 }
 
 // write_file(path, content) -> Bool
@@ -89,13 +97,14 @@ static Value fs_write_file(int argCount, Value* args) {
     if (argCount < 2 || !IS_STRING(args[0]) || !IS_STRING(args[1])) return BOOL_VAL(false);
     
     const char* path = AS_CSTRING(args[0]);
-    FILE* file = fopen(path, "w");
+    FILE* file = fopen(path, "wb");
     if (!file) return BOOL_VAL(false);
     
     ObjString* content = AS_STRING(args[1]);
-    fwrite(content->chars, 1, content->length, file);
-    fclose(file);
-    return BOOL_VAL(true);
+    size_t written = fwrite(content->chars, 1, (size_t)content->length, file);
+    bool ok = (written == (size_t)content->length);
+    if (fclose(file) != 0) ok = false;
+    return BOOL_VAL(ok);
 }
 
 // append_file(path, content) -> Bool
@@ -103,13 +112,14 @@ static Value fs_append_file(int argCount, Value* args) {
     if (argCount < 2 || !IS_STRING(args[0]) || !IS_STRING(args[1])) return BOOL_VAL(false);
     
     const char* path = AS_CSTRING(args[0]);
-    FILE* file = fopen(path, "a");
+    FILE* file = fopen(path, "ab");
     if (!file) return BOOL_VAL(false);
     
     ObjString* content = AS_STRING(args[1]);
-    fwrite(content->chars, 1, content->length, file);
-    fclose(file);
-    return BOOL_VAL(true);
+    size_t written = fwrite(content->chars, 1, (size_t)content->length, file);
+    bool ok = (written == (size_t)content->length);
+    if (fclose(file) != 0) ok = false;
+    return BOOL_VAL(ok);
 }
 
 // exists(path) -> Bool
@@ -212,10 +222,13 @@ static Value fs_listdir(int argCount, Value* args) {
     push(&vm, OBJ_VAL(list)); // GC protect
 
 #ifdef _WIN32
-    char searchPath[1024];
-    snprintf(searchPath, sizeof(searchPath), "%s\\*.*", path);
+    size_t need = strlen(path) + 6;
+    char* searchPath = (char*)malloc(need);
+    if (!searchPath) { pop(&vm); return OBJ_VAL(list); }
+    snprintf(searchPath, need, "%s\\*.*", path);
     WIN32_FIND_DATA fd;
     HANDLE hFind = FindFirstFile(searchPath, &fd);
+    free(searchPath);
     
     if (hFind != INVALID_HANDLE_VALUE) {
         do {
