@@ -1,8 +1,8 @@
 # ProX Programming Language Specification
 
-**Version:** 1.5.1
-**Status:** Draft  
-**Date:** January 2026  
+**Version:** 1.6.5  
+**Status:** Living Specification  
+**Date:** December 2026  
 **Author:** ProXPL Design Team  
 
 ---

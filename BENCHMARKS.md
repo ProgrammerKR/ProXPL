@@ -1,6 +1,6 @@
 # ProXPL Performance Benchmarks & Architecture Analysis
 
-> **Status**: ProXPL is currently in active alpha development. The performance characteristics described below reflect the architecture as of v0.1.0, featuring a Threaded Code VM (Computed Gotos) and an experimental LLVM AOT backend.
+> **Status**: ProXPL v1.6.5 ("Hardened Core"). The performance characteristics below reflect the bytecode VM and optional LLVM AOT compiler pipeline.
 
 ## 1. Architecture Overview
 
@@ -126,4 +126,4 @@ To validate these architectural claims, the following benchmarks are scheduled f
 
 ---
 
-> **Disclaimer**: ProXPL is ALPHA software. Use the Interpreter for stability, and the LLVM backend for experimentation. Performance is active work-in-progress.
+> **Disclaimer**: Actual performance depends on workload and build configuration (`-DCMAKE_BUILD_TYPE=Release`). See [`benchmarks/`](benchmarks/) and [`tools/bench/`](tools/bench/) for reproducible benchmark harnesses.

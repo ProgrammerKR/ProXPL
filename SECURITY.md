@@ -16,4 +16,4 @@ Do NOT open a public issue for an unpatched security vulnerability.
 We will acknowledge receipt of your vulnerability report within 48 hours.
 
 ## Security Update Policy
-Security updates will be released as patch versions (e.g., 1.6.4). We will provide an advisory outlining the vulnerability and the fix.
+Security updates will be released as patch versions (e.g., 1.6.5). We will provide an advisory outlining the vulnerability and the fix.

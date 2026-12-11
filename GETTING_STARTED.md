@@ -601,10 +601,10 @@ Congratulations! You now know the basics of ProXPL. Here's what to explore next:
 
 ### 📚 Learn More
 
-1. **[Language Specification](docs/language-spec/)** - Complete language reference
-2. **[Standard Library](docs/stdlib/)** - All 75+ built-in functions
+1. **[Language Specification](docs/language/)** - Complete language reference
+2. **[Standard Library](docs/standard-library/)** - All 75+ built-in functions
 3. **[Examples](examples/)** - More example programs
-4. **[Architecture Guide](docs/architecture/)** - How ProXPL works internally
+4. **[Architecture Guide](docs/compiler/)** - How ProXPL works internally
 
 ### 💡 Try These Challenges
 

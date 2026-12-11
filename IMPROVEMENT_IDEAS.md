@@ -1,8 +1,8 @@
 # ProXPL Improvement Ideas & Recommendations
 
-**Generated**: 2026-09-02  
-**Current Version**: v1.6.4  
-**Analysis Base**: Comprehensive codebase exploration
+**Updated**: 2026-12-11  
+**Current Version**: v1.6.5  
+**Analysis Base**: Comprehensive codebase exploration & hardening sweep
 
 ---
 
@@ -20,11 +20,11 @@ ProXPL is a **well-engineered programming language** with ~74K LOC of C/C++ impl
 **Impact**: High risk of regressions, difficult to validate changes  
 
 **Action Items**:
-- [ ] Integrate CTest with CMake for automated test execution
-- [ ] Add C unit test framework (Unity or Check) for VM/GC/compiler tests
-- [ ] Create `tests/run_all_tests.sh` that validates all `.prox` files
+- [x] Integrate CTest with CMake for automated test execution (`tests/CMakeLists.txt`, 54 registered tests)
+- [x] Add C unit tests for VM bytecode & opcode validation (`tests/vm/`)
+- [x] Create `tests/run_all_tests.sh` that validates all `.prox` files
 - [ ] Implement test coverage reporting with gcov/lcov
-- [ ] Add CI/CD GitHub Actions workflow for automated testing
+- [x] Add CI/CD GitHub Actions workflow for automated testing (`.github/workflows/build.yml`)
 - [ ] Create negative test suite (syntax errors, type mismatches, runtime failures)
 - [ ] Add benchmarking regression detection
 
@@ -48,15 +48,15 @@ add_test(NAME language_basics COMMAND prox tests/language/test_basics.prox)
 **Impact**: Sets incorrect user expectations, reduces credibility  
 
 **Action Items**:
-- [ ] Add feature status matrix to README with clear badges:
+- [x] Add feature status matrix to README with clear badges:
   - ✅ **Production Ready** - Fully implemented and tested
   - 🟡 **Beta/Experimental** - Implemented but unstable
   - 🔵 **Planned** - Syntax exists, runtime stub/incomplete
   - ⚠️ **Deprecated** - Will be removed
   
-- [ ] Create `docs/FEATURE_STATUS.md` with honest implementation assessment
-- [ ] Mark "10 Operational Pillars" with implementation status
-- [ ] Add disclaimer for experimental features in docs
+- [x] Create `FEATURE_STATUS.md` with honest implementation assessment
+- [x] Mark "10 Operational Pillars" with implementation status
+- [ ] Add disclaimer for experimental features in all pillar design docs
 
 **Proposed README Section**:
 ```markdown

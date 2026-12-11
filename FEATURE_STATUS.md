@@ -1,7 +1,7 @@
 # ProXPL Feature Status & Implementation Matrix
 
-**Version**: v1.6.4 (Concurrency Core)  
-**Last Updated**: 2026-09-02  
+**Version**: v1.6.5 (Hardened Core)  
+**Last Updated**: 2026-12-11  
 **Status**: Active Living Specification
 
 This document provides a transparent and authoritative audit of all language features, compiler capabilities, operational pillars, and runtime components in ProXPL.
@@ -90,17 +90,17 @@ This document provides a transparent and authoritative audit of all language fea
 | **PRM (Package Manager)** | `src/prm/` | `🟡 Beta` | Local dependency management works; central registry in planning |
 | **VS Code Extension** | `extension/` | `✅ Production` | Syntax highlighting, 1100+ file icons, basic LSP client |
 | **LSP Server** | `extension/server/` & `tools/lsp/` | `🔵 Planned` | Basic keyword completion works; full semantic analysis in v1.7.0 |
-| **Automated Test Suite** | `tests/run_all_tests.sh` + CTest | `✅ Production` | 51+ test suites with CI/CD across 3 platforms |
+| **Automated Test Suite** | `tests/run_all_tests.sh` + CTest | `✅ Production` | 54 registered CTest tests (VM C units + `.prox` suites) with CI/CD across 3 platforms |
 
 ---
 
 ## 🗺️ Roadmap Target Alignments
 
-- **v1.6.5** (Current Cycle): Testing infrastructure hardening, documentation transparency, CI/CD cross-platform validation.
+- **v1.6.5** (Current - Hardened Core): Repository-wide compiler/VM/GC/stdlib hardening, unified version reporting, documentation refresh, and 54/54 CTest suite passing.
 - **v1.7.0** (Q4 2026): LSP v2 (full semantic tokens & diagnostics), PRM Central Registry MVP, Macro system.
 - **v1.9.0** (2027): Chrono-native GC runtime, Distributed node networking, LLVM AOT production release.
 - **v2.0.0** (2028): Self-hosting compiler, JIT compiler, complete effect system.
 
 ---
 
-*For detailed architectural explanations, see [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) and the [Language Specification](docs/language/README.md).*
+*For detailed architectural explanations, see [Compiler Architecture](docs/compiler/ARCHITECTURE.md) and the [Language Specification](docs/language/README.md).*

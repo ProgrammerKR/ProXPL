@@ -61,12 +61,12 @@ Before you begin, make sure you have:
    ```bash
    mkdir build && cd build
    cmake -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON ..
-   make
+   cmake --build .
    ```
 
 5. **Run tests** to verify everything works:
    ```bash
-   make test
+   ctest --output-on-failure
    ```
 
 6. **Try running an example**:
@@ -93,7 +93,7 @@ Found a bug? Please help us fix it!
 
 **Example Bug Report:**
 ```markdown
-**ProXPL Version**: 1.0.0
+**ProXPL Version**: 1.6.5
 **OS**: Windows 10 (64-bit)
 **Description**: Crash when dividing by zero in function
 

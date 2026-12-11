@@ -2,6 +2,20 @@
 
 All notable changes to the ProXPL programming language will be documented in this file.
 
+## [1.6.5] - 2026-12-11
+### Added
+- **Unified Runtime Version Reporting**: Wired `PROXPL_VERSION_STRING` (`include/prox/version.h`) directly into the `proxpl` REPL banner, `prm --version` / `prm help`, `tools/prm_main.c`, standard library `version()`, and WebAssembly glue/HTML output.
+- **Release Documentation**: Added [docs/releases/v1.6.5.md](docs/releases/v1.6.5.md) and refreshed root, compiler, runtime, stdlib, contributing, and guide documentation.
+
+### Fixed
+- **Compiler & Frontend**: Resolved bounds, lifetime, error recovery, and codegen bugs across the scanner, parser, AST, type checker, IR generator/optimizer, bytecode generator, LLVM backend, formatter, and Wasm target.
+- **VM, GC & Runtime**: Fixed stack/frame safety, opcode dispatch edge cases, GC marking/sweeping, object/table lifecycle, FFI marshalling, and ASR exception handling issues.
+- **Standard Library & PRM**: Fixed buffer safety, path/process edge cases, math/string/collection/JSON/crypto/network/time/UI module bugs, and PRM command/manifest validation.
+- **Test Suite & Build**: Fixed CMake/CTest test execution across Windows and Unix, bringing all **54/54 CTest tests** to pass cleanly.
+
+### Changed
+- Project version bumped to `1.6.5` ("Hardened Core") across `include/prox/version.h`, `include/common.h`, `CMakeLists.txt`, `setup.iss`, `extension/`, `extension/server/`, and `src/cli/`.
+
 ## [1.6.4] - 2027-07-20
 ### Added
 - **Channels & Structured Concurrency**: First-class asynchronous communication channels with `task.group`, `task.spawn`, and cooperative cancellation.

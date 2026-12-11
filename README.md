@@ -8,8 +8,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![ProXPL CI](https://github.com/ProgrammerKR/ProXPL/actions/workflows/build.yml/badge.svg)](https://github.com/ProgrammerKR/ProXPL/actions/workflows/build.yml)
-[![Tests](https://img.shields.io/badge/tests-51%20suites-blue.svg)](tests/run_all_tests.sh)
-[![Version](https://img.shields.io/badge/version-1.6.4-green.svg)](https://github.com/ProgrammerKR/ProXPL/releases)
+[![Tests](https://img.shields.io/badge/tests-54%20passing-blue.svg)](tests/CMakeLists.txt)
+[![Version](https://img.shields.io/badge/version-1.6.5-green.svg)](https://github.com/ProgrammerKR/ProXPL/releases)
 [![PRM Registry](https://img.shields.io/badge/PRM-Registry%20v1.0-orange.svg)](registry/REGISTRY_SPEC.md)
 [![Platform](https://img.shields.io/badge/platform-win%20%7C%20linux%20%7C%20macos-lightgrey.svg)]()
 
@@ -62,7 +62,7 @@ ProXPL is implemented entirely in **C/C++** with zero runtime dependencies, maki
 | ➕ **Operator Overloading** | Core Language | ✅ **Production** | Custom class operators (`+ - * / % @ == != < > [] ()`) |
 | 🌐 **WebAssembly Target** | Compiler | ✅ **Production** | Full Wasm compilation target (`proxpl build --target wasm`) |
 | 🔧 **Code Formatter** | Tooling | ✅ **Production** | Official `prox fmt` formatter with `.proxfmt.pxcf` config |
-| 🧪 **Automated Test Suite** | Tooling | ✅ **Production** | CTest integration + `tests/run_all_tests.sh` (51+ test suites) |
+| 🧪 **Automated Test Suite** | Tooling | ✅ **Production** | CTest integration + `tests/run_all_tests.sh` (54 registered CTest suites) |
 | 🔀 **Channels & Actors** | Concurrency | 🟡 **Beta** | Mailboxes, actor message passing (`!`, `?`), task groups |
 | ⚡ **LLVM AOT Backend** | Compiler | 🟡 **Beta** | LLVM IR generation implemented; standalone native linking in progress |
 | 🔒 **Taint Security Analysis** | Security | 🟡 **Beta** | Compile-time taint tracking; runtime enforcement in progress |
@@ -78,16 +78,16 @@ ProXPL is implemented entirely in **C/C++** with zero runtime dependencies, maki
 
 ProXPL defines 10 core concepts that shape its design philosophy. Here is their current implementation reality:
 
-1.  **[Intent-Oriented Programming](docs/pillars/01_intent_oriented.md)** `✅ Production`: Define *what* you want (`intent`), not just *how* to do it (`resolver`).
-2.  **[Context-Aware Polymorphism](docs/pillars/02_context_aware.md)** `✅ Production`: Adapt function behavior dynamically based on execution context (`context`, `layer`, `activate`).
-3.  **[Autonomic Self-Healing (ASR)](docs/pillars/03_asr.md)** `✅ Production`: Built-in failure recovery with `resilient` and `recovery` blocks.
-4.  **[Intrinsic Security](docs/pillars/04_intrinsic_security.md)** `🟡 Beta`: Compile-time taint analysis and `sanitize()` primitives.
-5.  **[Chrono-Native Logic](docs/pillars/05_chrono_native.md)** `🔵 Planned`: Data with expiration dates (`temporal`, `decay after`) — syntax parsed, runtime in v1.9.0.
-6.  **[Event-Driven Concurrency](docs/pillars/06_distributed_primitives.md)** `🟡 Beta`: Channels, actors (`actor`, `receive`), and task groups.
-7.  **[AI-Native Integration](docs/pillars/07_ai_native.md)** `🟡 Beta`: Tensor operations (`@`) production-ready; high-level model training syntax in planning.
-8.  **[Quantum-Ready Syntax](docs/pillars/08_quantum_ready.md)** `🔵 Planned`: Forward-compatible syntax (`quantum`, `superpose`, `entangle`) for future quantum toolchains.
-9.  **[Hardware-Accelerated Math](docs/pillars/09_hardware_math.md)** `🔵 Planned`: Tensor engine active on CPU; GPU offloading kernel dispatch in design.
-10. **[Zero-Trust Security](docs/pillars/10_zero_trust.md)** `🔵 Planned`: Built-in crypto primitives functional in stdlib; language-level identity blocks planned.
+1.  **[Intent-Oriented Programming](docs/design/01_intent_oriented.md)** `✅ Production`: Define *what* you want (`intent`), not just *how* to do it (`resolver`).
+2.  **[Context-Aware Polymorphism](docs/design/02_context_aware.md)** `✅ Production`: Adapt function behavior dynamically based on execution context (`context`, `layer`, `activate`).
+3.  **[Autonomic Self-Healing (ASR)](docs/design/03_asr.md)** `✅ Production`: Built-in failure recovery with `resilient` and `recovery` blocks.
+4.  **[Intrinsic Security](docs/design/04_intrinsic_security.md)** `🟡 Beta`: Compile-time taint analysis and `sanitize()` primitives.
+5.  **[Chrono-Native Logic](docs/design/05_chrono_native.md)** `🔵 Planned`: Data with expiration dates (`temporal`, `decay after`) — syntax parsed, runtime in v1.9.0.
+6.  **[Event-Driven Concurrency](docs/design/06_distributed_primitives.md)** `🟡 Beta`: Channels, actors (`actor`, `receive`), and task groups.
+7.  **[AI-Native Integration](docs/design/07_ai_native.md)** `🟡 Beta`: Tensor operations (`@`) production-ready; high-level model training syntax in planning.
+8.  **[Quantum-Ready Syntax](docs/design/08_quantum_ready.md)** `🔵 Planned`: Forward-compatible syntax (`quantum`, `superpose`, `entangle`) for future quantum toolchains.
+9.  **[Hardware-Accelerated Math](docs/design/09_hardware_math.md)** `🔵 Planned`: Tensor engine active on CPU; GPU offloading kernel dispatch in design.
+10. **[Zero-Trust Security](docs/design/10_zero_trust.md)** `🔵 Planned`: Built-in crypto primitives functional in stdlib; language-level identity blocks planned.
 
 ---
 
@@ -460,8 +460,8 @@ graph LR
 
 | Component | Location | Responsibility |
 |-----------|----------|----------------|
-| **Scanner/Lexer** | [`src/lexer/scanner.c`](src/lexer/scanner.c) | Tokenizes source code into lexical tokens |
-| **Parser** | [`src/parser/parser.c`](src/parser/parser.c) | Builds Abstract Syntax Tree (AST) from tokens |
+| **Scanner/Lexer** | [`src/compiler/lexer/scanner.c`](src/compiler/lexer/scanner.c) | Tokenizes source code into lexical tokens |
+| **Parser** | [`src/compiler/parser/parser.c`](src/compiler/parser/parser.c) | Builds Abstract Syntax Tree (AST) from tokens |
 | **Type Checker** | [`src/compiler/type_checker.c`](src/compiler/type_checker.c) | Validates types and enforces type safety |
 | **IR Generator** | [`src/compiler/ir_gen.c`](src/compiler/ir_gen.c) | Generates intermediate representation (SSA form) |
 | **IR Optimizer** | [`src/compiler/ir_opt.c`](src/compiler/ir_opt.c) | Performs optimizations on SSA IR |
@@ -493,9 +493,12 @@ ProXPL/
 ├── assets/                   # Project assets (icons, logos)
 ├── benchmarks/               # Performance benchmarking suite
 ├── docs/                     # Comprehensive documentation
-│   ├── architecture/         # Architecture guides
-│   ├── pillars/              # Core paradigm specifications
-│   └── releases/             # Version release notes
+│   ├── compiler/             # Compiler architecture & bytecode specs
+│   ├── design/               # Core paradigm specifications (10 Pillars)
+│   ├── language/             # Language grammar, spec, and syntax guides
+│   ├── releases/             # Version release notes
+│   ├── runtime/              # VM & GC internals
+│   └── standard-library/     # Built-in module & API references
 ├── examples/                 # Example programs
 │   ├── advanced/             # Advanced integrations
 │   ├── algorithms/           # Algorithm examples
@@ -560,16 +563,16 @@ Run the comprehensive test suite:
 
 ```bash
 # Build with tests enabled
-cmake -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON ..
-make
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON
+cmake --build build
 
-# Run all tests
-make test
+# Run all 54 registered CTest tests
+ctest --test-dir build --output-on-failure
 
-# Run specific test
-./build/tests/lexer_test
-./build/tests/parser_test
-./build/tests/vm_test
+# Run specific VM unit test binaries
+./build/tests/bytecode_tests
+./build/tests/test_opcode_roundtrip
+./build/tests/test_opcode_values
 ```
 
 ---
@@ -606,7 +609,7 @@ See [BENCHMARKS.md](BENCHMARKS.md) for detailed performance comparisons.
   - **ProXPL Formatter**: Official `prox fmt` code formatter with `.proxfmt.pxcf` support. ✅
   - **Enhanced Diagnostics**: Compiler error codes (`E0412`, `E0308`), caret indicators, and typo suggestions. ✅
 
-- **v1.6.4 (Current)**:
+- **v1.6.4**:
   - **Channels & Structured Concurrency**: Task groups, buffered/unbuffered channels, and cancellation. ✅
   - **Actor Model**: Lightweight actor messaging with `actor`, `receive`, `!`, and `?`. ✅
   - **Database Connectivity**: Unified `std.db` driver interface with connection pooling. ✅
@@ -614,21 +617,23 @@ See [BENCHMARKS.md](BENCHMARKS.md) for detailed performance comparisons.
   - **LSP v2**: Semantic tokens, code actions, rename, and references. ✅
   - **Compile-Time Evaluation**: `comptime` function and expression evaluation. ✅
 
+- **v1.6.5 (Current - Hardened Core)**:
+  - **Compiler, VM & GC Hardening**: Comprehensive bug-fix sweep across scanner, parser, type checker, IR/bytecode/LLVM/Wasm backends, NaN-boxed VM execution, and tri-color GC. ✅
+  - **Stdlib, FFI & PRM Reliability**: Memory safety, bounds checks, cross-platform path/process handling, and error reporting fixes across native modules and PRM. ✅
+  - **Unified Version Reporting**: Centralized `PROXPL_VERSION_STRING` across `proxpl`, `prm`, `version()`, REPL banner, Wasm glue, and package manifests. ✅
+  - **Test Infrastructure**: Full 54/54 CTest test suite passing with cross-platform stdin/path guards. ✅
+
 ### Future Roadmap (2026–2028)
-- 📋 **[v1.7.0](docs/releases/v1.7.0.md)** — ProX Studio Alpha, PRM Registry, Testing Framework, Macros.
-- 📋 **[v1.9.0](docs/releases/v1.9.0.md)** — Distributed Runtime Scaling, Advanced Metaprogramming.
-- 📋 **[v1.9.5](docs/releases/v1.9.5.md)** — Cross-Compilation, Embedded API, Security Hardening, API Freeze.
+- 📋 **v1.7.0** — ProX Studio Alpha, PRM Registry, Testing Framework, Macros (see [FEATURE_STATUS.md](FEATURE_STATUS.md)).
+- 📋 **[v1.9.0](docs/releases/v1.9.0.md)** — Distributed Runtime Scaling, Cross-Compilation, Embedded API, Security Hardening.
 - 🚀 **[v2.0.0](docs/releases/v2.0.0.md)** — Self-Hosting Compiler, JIT Compiler, Effect System, Production Stable.
 
-## 📝 Recent Changes (v1.6.4)
+## 📝 Recent Changes (v1.6.5)
 
-- **Channels & Structured Concurrency**: Built-in channels, `task.group`, and task cancellation.
-- **Actor Model**: Lightweight message passing, actor mailboxes, and supervision support.
-- **Database (`std.db`)**: Universal database connectivity for SQLite, Postgres, MySQL, and Redis.
-- **Serialization (`std.encoding`)**: Native JSON, TOML, CSV, and Base64 codecs.
-- **LSP v2**: Full semantic analysis language server support.
-- **Compile-Time Eval**: `comptime` blocks and functions.
-- See the full [CHANGELOG.md](CHANGELOG.md) for more details.
+- **Repository-Wide Stability & Bugfix Sweep**: Fixed critical compiler, VM, GC, stdlib, FFI, PRM, and LSP/DAP defects across 100+ files.
+- **Unified Versioning (`1.6.5` — "Hardened Core")**: Wired `PROXPL_VERSION_STRING` from `include/prox/version.h` directly into CLI/REPL/PRM/`version()`/Wasm outputs and bumped manifests (`package.json`, `setup.iss`).
+- **54/54 CTest Verification**: Hardened unit and integration tests and fixed stale links and build guides across documentation.
+- See [v1.6.5 Release Notes](docs/releases/v1.6.5.md) and the full [CHANGELOG.md](CHANGELOG.md) for more details.
 
 ## 🛠️ Contributing
 
