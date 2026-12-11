@@ -14,6 +14,7 @@
 
 #include "../../include/object.h"
 #include "../../include/value.h"
+#include "../../include/gc.h"
 
 // ----------------------------------------------------------------------------
 // FAULT TOLERANCE: SUPERVISOR TREES (Erlang/OTP Style)
@@ -45,13 +46,35 @@ typedef struct Supervisor {
 static Supervisor rootSupervisor;
 static bool initialized = false;
 
-void initSupervisor() {
+void initSupervisor(void) {
     rootSupervisor.id = 0;
     rootSupervisor.strategy = STRATEGY_ONE_FOR_ONE;
     rootSupervisor.children = NULL;
     rootSupervisor.parent = NULL;
     initialized = true;
     printf("[Supervisor] Initialized Autonomic Self-Healing Subsystem.\n");
+}
+
+void markSupervisorRoots(void) {
+    if (!initialized) return;
+    ChildSpec* curr = rootSupervisor.children;
+    while (curr != NULL) {
+        if (curr->task != NULL) {
+            markObject((Obj*)curr->task);
+        }
+        curr = curr->next;
+    }
+}
+
+void freeSupervisor(void) {
+    ChildSpec* curr = rootSupervisor.children;
+    while (curr != NULL) {
+        ChildSpec* next = curr->next;
+        free(curr);
+        curr = next;
+    }
+    rootSupervisor.children = NULL;
+    initialized = false;
 }
 
 static ChildSpec* find_child(Supervisor* sup, int task_id) {
@@ -69,7 +92,11 @@ void registerTask(int taskId, ObjTask* task, int maxRetries) {
     // In full impl, we'd specify which supervisor to attach to.
     // Default to Root.
     
-    ChildSpec* child = malloc(sizeof(ChildSpec));
+    ChildSpec* child = (ChildSpec*)malloc(sizeof(ChildSpec));
+    if (!child) {
+        fprintf(stderr, "[Supervisor] Out of memory registering task %d.\n", taskId);
+        return;
+    }
     child->id = taskId;
     child->task = task;
     child->max_retries = maxRetries;
@@ -151,6 +178,7 @@ void notifyPanic(int taskId, const char *message) {
 
 // Compatibility shim for existing calls
 void registerResilientBlock(int id, const char *strategyStr, int retryCount) {
+    (void)strategyStr;
     registerTask(id, NULL, retryCount);
 }
 
@@ -159,20 +187,28 @@ void registerResilientBlock(int id, const char *strategyStr, int retryCount) {
 // ----------------------------------------------------------------------------
 
 void registerActor(ObjActor* actor, int maxRetries) {
+    if (!actor) return;
     if (!initialized) initSupervisor();
-    printf("[Supervisor] Monitoring Actor '%s' (Retries: %d)\n", actor->name->chars, maxRetries);
+    printf("[Supervisor] Monitoring Actor '%s' (Retries: %d)\n",
+           actor->name ? actor->name->chars : "anonymous", maxRetries);
     actor->supervisor = &rootSupervisor;
 }
 
 void notifyActorPanic(ObjActor* actor, const char *message) {
+    if (!actor) return;
     if (!initialized) initSupervisor();
-    printf("[Supervisor] ALERT: Actor '%s' Panicked! Msg: %s\n", actor->name->chars, message);
+    const char* name = actor->name ? actor->name->chars : "anonymous";
+    printf("[Supervisor] ALERT: Actor '%s' Panicked! Msg: %s\n", name, message ? message : "(null)");
     
     // Simple One-For-One restart for actors: clear state, reset mailbox.
-    printf("[Supervisor] RESTARTING Actor '%s' (State Reset)\n", actor->name->chars);
+    printf("[Supervisor] RESTARTING Actor '%s' (State Reset)\n", name);
     
-    // In a full implementation, we'd save/restore initial field state.
-    // For now, just clear mailbox to prevent poison pill loops.
+    ObjMessage* msg = actor->mailboxHead;
+    while (msg != NULL) {
+        ObjMessage* next = msg->next;
+        free(msg);
+        msg = next;
+    }
     actor->mailboxHead = NULL;
     actor->mailboxTail = NULL;
     actor->mailboxCount = 0;
