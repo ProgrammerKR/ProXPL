@@ -365,6 +365,20 @@ static inline bool doubleToIntChecked(double d, int* out) {
     return true;
 }
 
+static inline bool doubleToBitU32Checked(double d, uint32_t* out) {
+    if (!isfinite(d)) return false;
+    double rem = fmod(trunc(d), 4294967296.0);
+    int64_t v = (int64_t)rem;
+    *out = (uint32_t)v;
+    return true;
+}
+
+static inline double u32ToSignedDouble(uint32_t u) {
+    int32_t s = 0;
+    memcpy(&s, &u, sizeof(s));
+    return (double)s;
+}
+
 static inline bool doubleToInt64Checked(double d, int64_t* out) {
     if (!isfinite(d) || d < -9223372036854775808.0 || d >= 9223372036854775808.0) return false;
     *out = (int64_t)d;
@@ -1855,63 +1869,64 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
   }
   
   CASE_OP(OP_BIT_AND) {
-      int a = 0, b = 0;
+      uint32_t a = 0, b = 0;
       if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
-          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
-          !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
+          !doubleToBitU32Checked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToBitU32Checked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be 32-bit integer numbers.");
           return INTERPRET_RUNTIME_ERROR;
       }
       stackTop -= 2;
-      PUSH(NUMBER_VAL((double)(a & b)));
+      PUSH(NUMBER_VAL(u32ToSignedDouble(a & b)));
       DISPATCH();
   }
   
   CASE_OP(OP_BIT_OR) {
-      int a = 0, b = 0;
+      uint32_t a = 0, b = 0;
       if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
-          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
-          !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
+          !doubleToBitU32Checked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToBitU32Checked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be 32-bit integer numbers.");
           return INTERPRET_RUNTIME_ERROR;
       }
       stackTop -= 2;
-      PUSH(NUMBER_VAL((double)(a | b)));
+      PUSH(NUMBER_VAL(u32ToSignedDouble(a | b)));
       DISPATCH();
   }
   
   CASE_OP(OP_BIT_XOR) {
-      int a = 0, b = 0;
+      uint32_t a = 0, b = 0;
       if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
-          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
-          !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
+          !doubleToBitU32Checked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToBitU32Checked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be 32-bit integer numbers.");
           return INTERPRET_RUNTIME_ERROR;
       }
       stackTop -= 2;
-      PUSH(NUMBER_VAL((double)(a ^ b)));
+      PUSH(NUMBER_VAL(u32ToSignedDouble(a ^ b)));
       DISPATCH();
   }
   
   CASE_OP(OP_BIT_NOT) {
-      int a = 0;
-      if (!IS_NUMBER(stackTop[-1]) || !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &a)) {
+      uint32_t a = 0;
+      if (!IS_NUMBER(stackTop[-1]) || !doubleToBitU32Checked(AS_NUMBER(stackTop[-1]), &a)) {
           STORE_FRAME();
           runtimeError(pvm, "Operand must be a 32-bit integer number.");
           return INTERPRET_RUNTIME_ERROR;
       }
       stackTop--;
-      PUSH(NUMBER_VAL((double)(~a)));
+      PUSH(NUMBER_VAL(u32ToSignedDouble(~a)));
       DISPATCH();
   }
   
   CASE_OP(OP_LEFT_SHIFT) {
-      int a = 0, b = 0;
+      uint32_t a = 0;
+      int b = 0;
       if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
-          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToBitU32Checked(AS_NUMBER(stackTop[-2]), &a) ||
           !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be 32-bit integer numbers.");
@@ -1923,14 +1938,15 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
           return INTERPRET_RUNTIME_ERROR;
       }
       stackTop -= 2;
-      PUSH(NUMBER_VAL((double)((uint32_t)a << b)));
+      PUSH(NUMBER_VAL((double)(a << b)));
       DISPATCH();
   }
   
   CASE_OP(OP_RIGHT_SHIFT) {
-      int a = 0, b = 0;
+      uint32_t a = 0;
+      int b = 0;
       if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
-          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToBitU32Checked(AS_NUMBER(stackTop[-2]), &a) ||
           !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be 32-bit integer numbers.");
@@ -1942,7 +1958,7 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
           return INTERPRET_RUNTIME_ERROR;
       }
       stackTop -= 2;
-      PUSH(NUMBER_VAL((double)((uint32_t)a >> b)));
+      PUSH(NUMBER_VAL((double)(a >> b)));
       DISPATCH();
   }
   
