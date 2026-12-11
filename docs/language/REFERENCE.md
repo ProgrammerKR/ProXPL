@@ -68,4 +68,4 @@ try { } catch (e) { } finally { }
 ---
 
 **Status**: Stable
-**See Also**: [Specification](SPEC.md), [Built-in Functions](BUILTINS.md)
+**See Also**: [Specification](SPEC.md), [Standard Library Reference](../standard-library/API_REFERENCE.md)

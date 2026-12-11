@@ -195,10 +195,10 @@ let now = DateTime.now();
 
 ## Testing
 
-Run the comprehensive library test:
+Run the integration and standard library tests via CTest:
 
 ```bash
-proxpl tests/test_libraries.prox
+ctest --test-dir build -L integration --output-on-failure
 ```
 
 ## Contributing

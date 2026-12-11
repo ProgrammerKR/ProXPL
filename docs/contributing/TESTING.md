@@ -9,13 +9,13 @@ How to write and run tests for ProXPL.
 cmake -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON ..
 make
 
-# Run all tests
-make test
+# Run all 54 CTest suites
+ctest --output-on-failure
 
-# Run specific test
-./build/tests/lexer_test
-./build/tests/parser_test
-./build/tests/vm_test
+# Run specific C VM unit tests
+./build/tests/bytecode_tests
+./build/tests/test_opcode_roundtrip
+./build/tests/test_opcode_values
 ```
 
 ## Test Categories
@@ -23,10 +23,11 @@ make test
 | Category | Location | Description |
 |----------|----------|-------------|
 | Language | `tests/language/` | Core language feature tests |
-| Integration | `tests/integration/` | E2E integration tests |
-| VM | `tests/vm/` | Runtime unit tests |
+| Integration | `tests/integration/` | E2E integration & stdlib tests |
+| VM | `tests/vm/` | Runtime C unit tests |
 | IOP | `tests/iop/` | Intent, Context, ASR tests |
-| Benchmarks | `tests/benchmarks/` | Performance benchmarks |
+| Repro | `tests/repro/` | Regression reproduction suites |
+| Misc & Root | `tests/misc/`, `tests/*.prox` | Feature & language regression scripts |
 
 ## Writing Tests
 

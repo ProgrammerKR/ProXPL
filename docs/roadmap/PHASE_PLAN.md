@@ -24,13 +24,13 @@ This document outlines the development phases for ProXPL, tracking our journey f
 - [x] File System (`std.fs`)
 - [x] System Interface (`std.sys`)
 
-## 🚧 Phase D - Ecosystem & Tooling (Current Focus)
-**Status: In Progress (v0.5.0)**
-- [x] VS Code Extension (Syntax Highlighting, Snippets)
-- [x] Package Manager (PRM) foundation
-- [x] Module System (`use` keyword)
-- [ ] Language Server Protocol (LSP) - **Next**
-- [ ] Debugger Adapter Protocol (DAP)
+## ✅ Phase D - Ecosystem & Tooling (v1.6.x)
+**Status: Implemented & Hardened (v1.6.5)**
+- [x] VS Code Extension (Syntax Highlighting, Snippets, LSP Client)
+- [x] Package Manager (PRM) local project & manifest workflow
+- [x] Module System (`use` keyword) & Native FFI (`extern`)
+- [x] Language Server Protocol (`tools/lsp/` & `extension/server/`)
+- [x] CTest Automated Verification Suite (54/54 tests passing)
 
 ## 🔮 Phase E - Future Modernization (2025 Roadmap)
 

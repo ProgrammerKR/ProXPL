@@ -13,6 +13,6 @@ See [CONTRIBUTING.md](../../CONTRIBUTING.md) at the repository root for complete
 ## Development Setup
 
 1. Fork the repository
-2. Build from source: see [Build Guide](../../getting-started/BUILD_GUIDE.md)
-3. Run tests: `make test`
+2. Build from source: see [Build Guide](../getting-started/BUILD_GUIDE.md)
+3. Run tests: `ctest --test-dir build --output-on-failure`
 4. Submit pull requests

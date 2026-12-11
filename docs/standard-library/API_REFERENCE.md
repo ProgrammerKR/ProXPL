@@ -1,7 +1,7 @@
 # ProXPL Standard Library Complete API Reference
 
-**Version**: v1.6.4 (Concurrency Core)  
-**Last Updated**: 2026-09-02  
+**Version**: v1.6.5 (Hardened Core)  
+**Last Updated**: 2026-12-11  
 **Total Native Functions**: 75+
 
 ---
@@ -200,7 +200,7 @@ Performs a shallow clone of the collection.
 ### Collection Classes (`std/lib/collections.prox`)
 - **`Stack()`**: `push(x)`, `pop()`, `peek()`, `isEmpty()`, `size()`
 - **`Queue()`**: `enqueue(x)`, `dequeue()`, `peek()`, `isEmpty()`, `size()`
-- **`Set()`**: `add(x)`, `has(x)`, `remove(x)`, `size()`, `values()`
+- **`Set()`**: `add(item)`, `has(item)`, `remove(item)`, `clear()`, `toList()`
 
 ---
 
@@ -271,7 +271,10 @@ Executes a system shell command and returns the process exit code.
 Immediately terminates the ProXPL runtime with status `code`.
 
 ### `platform(): string`
-Returns `"windows"`, `"linux"`, or `"macos"`.
+Returns `"Windows"`, `"Linux"`, `"macOS"`, or `"Unknown"`.
+
+### `version(): string`
+Returns the ProXPL runtime version string (e.g., `"ProXPL 1.6.5"`).
 
 ---
 

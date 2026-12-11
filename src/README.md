@@ -11,16 +11,18 @@ This directory contains the entire ProXPL compiler, runtime, and standard librar
 ```
 src/
 ├── cli/                    # Command-line interface and tools
-│   ├── prox_cli.js        # Enhanced Node.js CLI wrapper
+│   ├── index.js           # Enhanced Node.js CLI wrapper
 │   └── package.json       # CLI dependencies
 ├── compiler/              # Compilation pipeline
-│   ├── ast.c              # Abstract Syntax Tree
-│   ├── parser.c           # Recursive descent parser
-│   ├── scanner.c          # Lexical analyzer (tokenizer)
+│   ├── lexer/scanner.c    # Lexical analyzer (tokenizer)
+│   ├── parser/ast.c       # Abstract Syntax Tree
+│   ├── parser/parser.c    # Recursive descent parser
 │   ├── type_checker.c     # Static type checking
 │   ├── ir_gen.c           # IR generation (SSA form)
 │   ├── ir_opt.c           # IR optimization passes
 │   ├── bytecode_gen.c     # Bytecode generation
+│   ├── wasm_gen.c         # WebAssembly compilation target
+│   ├── formatter.c        # Code formatter (prox fmt)
 │   └── backend_llvm.cpp   # LLVM backend for AOT compilation
 ├── runtime/               # Virtual machine and runtime system
 │   ├── vm.c               # Stack-based VM execution engine
@@ -32,19 +34,20 @@ src/
 │   ├── chunk.c            # Bytecode chunk storage
 │   └── value.c            # NaN-boxed value system
 ├── stdlib/                # Standard library (native C implementations)
-│   ├── stdlib_core.c      # Core functions and registration
-│   ├── stdlib_io.c        # I/O operations
-│   ├── stdlib_math.c      # Mathematical functions
-│   ├── stdlib_string.c    # String manipulation
-│   ├── stdlib_collections.c # Lists and dictionaries
-│   └── stdlib_sys.c       # System operations
-├── prm/                   # ProX Repository Manager (package manager)
-│   ├── manifest.c         # prox.toml parsing
+│   ├── stdlib_core.c      # Core registration hub
+│   ├── io_native.c        # I/O operations
+│   ├── fs_native.c        # Filesystem operations
+│   ├── math_native.c      # Mathematical functions
+│   ├── string_native.c    # String manipulation
+│   ├── collections_native.c # Lists and dictionaries
+│   └── sys_native.c / os_native.c # System operations
+├── prm/                   # ProX Resource Manager (package manager)
+│   ├── manifest.c         # project.pxcf parsing
 │   └── builder.c          # Build system integration
-├── utils/                 # Utility functions
-│   ├── error_report.c     # Error reporting and formatting
-│   └── debug.c            # Debug utilities
-└── main.c                 # Entry point
+└── utils/                 # Utility functions
+    ├── error_report.c     # Error reporting and formatting
+    └── debug.c            # Debug utilities
+(Entry point `main.c` lives at the repository root.)
 
 Total: ~15,000 lines of C/C++ code
 ```
@@ -77,8 +80,8 @@ Source Code (.prox)
 
 | Component | File | Lines | Description |
 |-----------|------|-------|-------------|
-| **Scanner** | `compiler/scanner.c` | ~800 | Tokenizes source code into lexical tokens |
-| **Parser** | `compiler/parser.c` | ~1,500 | Builds AST using recursive descent parsing |
+| **Scanner** | `compiler/lexer/scanner.c` | ~800 | Tokenizes source code into lexical tokens |
+| **Parser** | `compiler/parser/parser.c` | ~1,500 | Builds AST using recursive descent parsing |
 | **Type Checker** | `compiler/type_checker.c` | ~600 | Validates types and enforces type safety |
 | **IR Generator** | `compiler/ir_gen.c` | ~700 | Generates SSA intermediate representation |
 | **IR Optimizer** | `compiler/ir_opt.c` | ~500 | Performs optimization passes (constant folding, DCE, etc.) |
@@ -109,7 +112,7 @@ make
 ./proxpl ../examples/hello.prox
 ```
 
-See [BUILD_GUIDE.md](../docs/BUILD_GUIDE.md) for detailed platform-specific instructions.
+See [BUILD_GUIDE.md](../docs/getting-started/BUILD_GUIDE.md) for detailed platform-specific instructions.
 
 ---
 
@@ -373,8 +376,8 @@ Enable debug output in `include/common.h`:
 
 ## 📚 Further Reading
 
-- **[VM_ARCHITECTURE.md](../docs/VM_ARCHITECTURE.md)** - Deep dive into VM internals
-- **[BYTECODE_SPEC.md](../docs/BYTECODE_SPEC.md)** - Bytecode instruction reference
+- **[VM_ARCHITECTURE.md](../docs/runtime/VM_ARCHITECTURE.md)** - Deep dive into VM internals
+- **[BYTECODE_SPEC.md](../docs/compiler/BYTECODE_SPEC.md)** - Bytecode instruction reference
 - **[CONTRIBUTING.md](../CONTRIBUTING.md)** - Contribution guidelines
 - **[CODING_STANDARD.md](../CODING_STANDARD.md)** - Code style guide
 

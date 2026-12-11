@@ -94,4 +94,4 @@ Mark-and-sweep triggered when allocated memory exceeds threshold:
 ---
 
 **Status**: Stable
-**See Also**: [Compiler Architecture](../compiler/ARCHITECTURE.md), [Bytecode Spec](../compiler/BYTECODE_SPEC.md), [GC](GC.md)
+**See Also**: [Compiler Architecture](../compiler/ARCHITECTURE.md), [Bytecode Spec](../compiler/BYTECODE_SPEC.md), [Garbage Collection](GARbage_COLLECTION.md)

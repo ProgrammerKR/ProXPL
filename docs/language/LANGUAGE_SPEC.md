@@ -908,7 +908,7 @@ ProXPL includes 75+ built-in functions organized into modules:
 - `hash(value)` - Get hash value
 - `is_instance(value, type)` - Type check
 
-See [STDLIB_DOC.md](STDLIB_DOC.md) for complete documentation with examples.
+See [Standard Library API Reference](../standard-library/API_REFERENCE.md) for complete documentation with examples.
 
 ---
 
@@ -1036,7 +1036,7 @@ extern "libname" "symbol" func name(param1, param2);
 
 This specification defines the core ProXPL language. For detailed information on specific features, see:
 
-- [STDLIB_DOC.md](STDLIB_DOC.md) - Standard library reference
-- [ARCHITECTURE.md](ARCHITECTURE.md) - Implementation details
-- [CODING_STANDARD.md](CODING_STANDARD.md) - Development guidelines
-- [examples/](examples/) - Code examples
+- [Standard Library API Reference](../standard-library/API_REFERENCE.md) - Standard library reference
+- [Compiler Architecture](../compiler/ARCHITECTURE.md) - Implementation details
+- [CODING_STANDARD.md](../../CODING_STANDARD.md) - Development guidelines
+- [examples/](../../examples/) - Code examples

@@ -43,7 +43,7 @@ docs/
 ### Reference
 - [Language Reference](language/REFERENCE.md) - Complete language specification
 - [Standard Library Reference](standard-library/REFERENCE.md) - Function documentation
-- [Bytecode Reference](compiler/BYTECODE.md) - VM instruction set
+- [Bytecode Reference](compiler/BYTECODE_SPEC.md) - VM instruction set
 
 ## Feature Status
 
@@ -71,8 +71,8 @@ docs/
 
 | Resource | Description |
 |----------|-------------|
-| [Implementation Status](../IMPLEMENTATION_STATUS.md) | Ground-truth feature audit |
-| [Build Guide](BUILD_GUIDE.md) | Platform-specific build instructions |
+| [Implementation Status](IMPLEMENTATION_STATUS.md) | Ground-truth feature audit |
+| [Build Guide](getting-started/BUILD_GUIDE.md) | Platform-specific build instructions |
 | [Release Notes](releases/) | Version history and changes |
 | [Security Model](security/SECURITY.md) | Security architecture |
 
@@ -88,5 +88,5 @@ For detailed navigation, see:
 
 ---
 
-*Last Updated: August 2026*
-*ProXPL v1.6.4 - "Concurrency Core"*
+*Last Updated: December 2026*
+*ProXPL v1.6.5 - "Hardened Core"*

@@ -55,12 +55,12 @@ npm link
 ## Testing
 
 ```bash
-cmake -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON ..
-make
-make test
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
 ---
 
-**Status**: Stable
-**See Also**: [README.md](../README.md), [Prm Guide](PRM.md)
+**Status**: Stable (v1.6.5)
+**See Also**: [README.md](../README.md), [PRM Guide](PRM.md)

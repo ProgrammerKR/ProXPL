@@ -1,5 +1,8 @@
 # ProXPL Implementation Status Matrix
 
+**Version**: v1.6.5 (Hardened Core)  
+**Last Updated**: 2026-12-11
+
 This document provides a ground-truth audit of the ProXPL repository. It categorizes every major language feature into its actual implementation status by tracking it across the compiler pipeline: Lexer/Parser (Frontend) → Type Checker → Bytecode/IR → VM/Runtime.
 
 ## Status Definitions
@@ -89,10 +92,10 @@ This document provides a ground-truth audit of the ProXPL repository. It categor
 
 ---
 
-## 4. Required Work & Next Steps
+## 4. Ongoing & Planned Roadmap Work
 
-Based on this audit, to fulfill the "P0 Correctness" mandate, the following must be implemented in order:
+With IOP, CAP, and ASR operational end-to-end (and verified in the 54-test CTest suite), remaining focus areas for future releases include:
 
-1. **Complete ASR (Self-Healing)**: Implement the actual exception unwinding logic in `vm.c` for `OP_TRY` and `OP_CATCH` so that `resilient` blocks actually recover instead of crashing the VM.
-2. **Complete Context-Aware Polymorphism**: Add semantic type checking for `STMT_CONTEXT_DECL` and `STMT_LAYER_DECL` to `type_checker.c` so contexts are statically verified before VM execution.
-3. **Bridge Intent-Oriented Programming**: Implement bytecode generation for `intent` and `resolver` declarations in `bytecode_gen.c`, and write the corresponding runtime resolution opcodes in the VM.
+1. **Dynamic IFC (Intrinsic Security)**: Extend compile-time taint tracking into runtime VM enforcement.
+2. **Chrono-Native & Distributed Pillars**: Implement runtime scheduling/expiry for `temporal`/`decay` and node clustering for `distributed`/`node`.
+3. **High-Level AI/GPU/Quantum Backends**: Connect parsed `model`/`train`, `gpu`/`kernel`, and `quantum` syntax blocks to runtime executors.

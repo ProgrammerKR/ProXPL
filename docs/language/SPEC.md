@@ -1,6 +1,6 @@
 # ProXPL Language Specification
 
-**Version:** 1.6.4
+**Version:** 1.6.5
 **Status:** Stable
 
 Complete grammar, syntax, and semantics of ProXPL.
