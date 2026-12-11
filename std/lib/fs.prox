@@ -3,7 +3,7 @@ use std.native.fs;
 class File {
     static func read(path) {
         if (!fs.exists(path)) {
-            throw "File not found: " + to_string(path);
+            return null;
         }
         return fs.read_file(path);
     }
