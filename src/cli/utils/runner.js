@@ -11,18 +11,23 @@ const ROOT_DIR = path.resolve(__dirname, '../../../');
  * Finds the ProXPL executable based on OS and common build locations
  */
 export async function findExecutable() {
-    const possiblePaths = [
-        path.join(ROOT_DIR, 'proxpl.exe'),
-        path.join(ROOT_DIR, 'proxpl'),
-        path.join(ROOT_DIR, 'build', 'proxpl.exe'),
-        path.join(ROOT_DIR, 'build', 'proxpl'),
-        path.join(ROOT_DIR, 'bin', 'proxpl.exe'),
-        path.join(ROOT_DIR, 'bin', 'proxpl'),
+    const exeNames = process.platform === 'win32' ? ['proxpl.exe', 'proxpl'] : ['proxpl', 'proxpl.exe'];
+    const dirs = [
+        ROOT_DIR,
+        path.join(ROOT_DIR, 'cmake-build-debug'),
+        path.join(ROOT_DIR, 'cmake-build-release'),
+        path.join(ROOT_DIR, 'build'),
+        path.join(ROOT_DIR, 'build', 'Debug'),
+        path.join(ROOT_DIR, 'build', 'Release'),
+        path.join(ROOT_DIR, 'bin'),
     ];
 
-    for (const p of possiblePaths) {
-        if (await fs.pathExists(p)) {
-            return p;
+    for (const dir of dirs) {
+        for (const exe of exeNames) {
+            const p = path.join(dir, exe);
+            if (await fs.pathExists(p)) {
+                return p;
+            }
         }
     }
 
