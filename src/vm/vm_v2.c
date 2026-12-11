@@ -26,7 +26,7 @@
 // --- Type System (NaN Boxing) ---
 typedef uint64_t Value;
 
-#define QNAN     ((uint64_t)0x7ffc000000000000)
+#define QNAN     ((uint64_t)0x7ff8000000000000)
 #define TAG_NIL   1 // 01.
 #define TAG_FALSE 2 // 10.
 #define TAG_TRUE  3 // 11.
@@ -69,12 +69,14 @@ enum OpCode {
     OP_LOAD_CONST,
     OP_ADD,
     OP_RETURN,
-    OP_MOV
+    OP_MOV,
+    OP_COUNT_V2
 };
 
 // --- VM Structure ---
 typedef struct {
     Instruction* ip;
+    Instruction* code_end;
     Value registers[MAX_REGISTERS];
     Value* constants;
     int const_count;
@@ -83,50 +85,53 @@ typedef struct {
 // --- VM Execution Loop ---
 // Returns: Exit code (0 = success)
 int vm_run(VM* vm) {
-    // Cache IP in register for speed
-    register Instruction* ip = vm->ip;
-    register Value* regs = vm->registers;
+    if (!vm || !vm->ip) return 1;
+    Instruction* ip = vm->ip;
+    Value* regs = vm->registers;
 
-    #ifdef __GNUC__
-        // Computed Goto Dispatch Table
-        static void* dispatch_table[] = {
-            &&HANDLE_HALT,
-            &&HANDLE_LOAD_CONST,
-            &&HANDLE_ADD,
-            &&HANDLE_RETURN,
-            &&HANDLE_MOV
-        };
-        #define DISPATCH() goto *dispatch_table[GET_OP(*ip)]
-    #else
-        // Switch Fallback
-        #define DISPATCH() switch(GET_OP(*ip))
-    #endif
+#if defined(__GNUC__) || defined(__clang__)
+    static void* const dispatch_table[OP_COUNT_V2] = {
+        [OP_HALT]       = &&HANDLE_HALT,
+        [OP_LOAD_CONST] = &&HANDLE_LOAD_CONST,
+        [OP_ADD]        = &&HANDLE_ADD,
+        [OP_RETURN]     = &&HANDLE_RETURN,
+        [OP_MOV]        = &&HANDLE_MOV
+    };
+    #define DISPATCH() do { \
+        if (vm->code_end && ip >= vm->code_end) return 0; \
+        uint32_t _op = GET_OP(*ip); \
+        if (_op >= OP_COUNT_V2) { fprintf(stderr, "Invalid opcode %u\n", _op); return 1; } \
+        goto *dispatch_table[_op]; \
+    } while (0)
+    #define CASE_OP(lbl, op) lbl:
+    #define NEXT_OP() DISPATCH()
 
-    // Initial dispatch
     DISPATCH();
+#else
+    #define CASE_OP(lbl, op) case op:
+    #define NEXT_OP() break
+    for (;;) {
+        if (vm->code_end && ip >= vm->code_end) return 0;
+        switch (GET_OP(*ip)) {
+#endif
 
-    // --- Opcode Handlers ---
-    
-    HANDLE_HALT:
-    {
+    CASE_OP(HANDLE_HALT, OP_HALT) {
         return 0; 
     }
 
-    HANDLE_LOAD_CONST:
-    {
+    CASE_OP(HANDLE_LOAD_CONST, OP_LOAD_CONST) {
         Instruction ins = *ip++;
         uint8_t r_dest = GET_A(ins);
         uint8_t k_idx = GET_B(ins);
+        if ((int)k_idx >= vm->const_count || !vm->constants) {
+            fprintf(stderr, "Constant index %u out of bounds\n", k_idx);
+            return 1;
+        }
         regs[r_dest] = vm->constants[k_idx];
-        
-        #ifndef __GNUC__
-        break;
-        #endif
-        DISPATCH();
+        NEXT_OP();
     }
 
-    HANDLE_ADD:
-    {
+    CASE_OP(HANDLE_ADD, OP_ADD) {
         Instruction ins = *ip++;
         uint8_t r_dest = GET_A(ins);
         uint8_t r_b = GET_B(ins);
@@ -135,64 +140,53 @@ int vm_run(VM* vm) {
         Value val_b = regs[r_b];
         Value val_c = regs[r_c];
 
-        // Type specialization: Optimistic Float Add
         if (IS_NUMBER(val_b) && IS_NUMBER(val_c)) {
             double res = AS_NUMBER(val_b) + AS_NUMBER(val_c);
             regs[r_dest] = NUMBER_VAL(res);
         } else {
-            // Fallback for strings/other types (stub)
-            // runtime_add_generic(vm, r_dest, val_b, val_c);
             printf("Runtime Error: Invalid operands for ADD\n");
             return 1;
         }
-
-        #ifndef __GNUC__
-        break;
-        #endif
-        DISPATCH();
+        NEXT_OP();
     }
 
-    HANDLE_MOV:
-    {
+    CASE_OP(HANDLE_MOV, OP_MOV) {
         Instruction ins = *ip++;
         uint8_t r_dest = GET_A(ins);
         uint8_t r_src = GET_B(ins);
         regs[r_dest] = regs[r_src];
-        
-        #ifndef __GNUC__
-        break;
-        #endif
-        DISPATCH();
+        NEXT_OP();
     }
 
-    HANDLE_RETURN:
-    {
-        Instruction ins = *ip++; // consume
+    CASE_OP(HANDLE_RETURN, OP_RETURN) {
+        Instruction ins = *ip++;
         uint8_t r_res = GET_A(ins);
         Value res = regs[r_res];
-        
-        // In real VM, this would pop frame or return to caller
-        // For prototype, we print and exit
         if (IS_NUMBER(res)) {
             printf("VM Return: Number(%f)\n", AS_NUMBER(res));
         } else {
-            printf("VM Return: Value(%llu)\n", res);
+            printf("VM Return: Value(%llu)\n", (unsigned long long)res);
         }
         return 0;
     }
-    
-    // Switch closing brace if needed
-    #ifndef __GNUC__
-        } 
-        // fallback loop for switch
-    goto start_loop;
-    #endif
 
-    return 0;
+#if !(defined(__GNUC__) || defined(__clang__))
+        default:
+            fprintf(stderr, "Invalid opcode %u\n", (unsigned)GET_OP(*ip));
+            return 1;
+        }
+    }
+#endif
+
+#undef CASE_OP
+#undef NEXT_OP
+#ifdef DISPATCH
+#undef DISPATCH
+#endif
 }
 
 // --- Test Main ---
-int main() {
+int main(void) {
     printf("ProXPL V2 Register VM Prototype\n");
     printf("-------------------------------\n");
 
@@ -216,12 +210,11 @@ int main() {
         (OP_RETURN)     | (2 << 8)
     };
 
-    VM vm;
+    VM vm = {0};
     vm.ip = code;
+    vm.code_end = code + sizeof(code) / sizeof(code[0]);
     vm.constants = consts;
     vm.const_count = 3;
     
-    vm_run(&vm);
-
-    return 0;
+    return vm_run(&vm);
 }
