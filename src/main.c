@@ -75,7 +75,7 @@ static bool proxpl_readline(char* buffer, size_t max_len) {
         }
 
         if (pos + len + 1 < max_len) {
-            strcpy(buffer + pos, line);
+            memcpy(buffer + pos, line, len);
             pos += len;
             buffer[pos++] = '\n';
             buffer[pos] = '\0';
@@ -92,7 +92,9 @@ static bool proxpl_readline(char* buffer, size_t max_len) {
                     in_string = false;
                 }
             } else {
-                if (c == '"' || c == '\'') {
+                if (c == '/' && i + 1 < len && line[i+1] == '/') {
+                    break;
+                } else if (c == '"' || c == '\'') {
                     in_string = true;
                     string_char = c;
                 } else if (c == '{') open_braces++;
@@ -112,6 +114,61 @@ static bool proxpl_readline(char* buffer, size_t max_len) {
     }
     
     return true;
+}
+
+static Token* scanAllTokens(const char* source, int* outCount, bool* outScanError) {
+  Scanner scanner;
+  initScanner(&scanner, source);
+
+  int cap = 256;
+  int count = 0;
+  Token* tokens = (Token*)malloc(sizeof(Token) * (size_t)cap);
+  if (!tokens) {
+    fprintf(stderr, "Out of memory allocating token buffer.\n");
+    *outCount = 0;
+    *outScanError = true;
+    return NULL;
+  }
+
+  *outScanError = false;
+  for (;;) {
+    if (count >= cap) {
+      if (cap > 1048576) {
+        fprintf(stderr, "Error: Token count exceeds limit.\n");
+        free(tokens);
+        *outCount = 0;
+        *outScanError = true;
+        return NULL;
+      }
+      int newCap = cap * 2;
+      Token* grown = (Token*)realloc(tokens, sizeof(Token) * (size_t)newCap);
+      if (!grown) {
+        fprintf(stderr, "Out of memory growing token buffer.\n");
+        free(tokens);
+        *outCount = 0;
+        *outScanError = true;
+        return NULL;
+      }
+      tokens = grown;
+      cap = newCap;
+    }
+
+    Token token = scanToken(&scanner);
+    tokens[count++] = token;
+
+    if (token.type == TOKEN_ERROR) {
+      fprintf(stderr, "Error: %.*s\n", token.length, token.start);
+      *outScanError = true;
+      break;
+    }
+
+    if (token.type == TOKEN_EOF) {
+      break;
+    }
+  }
+
+  *outCount = count;
+  return tokens;
 }
 
 static void repl() {
@@ -137,35 +194,12 @@ static void repl() {
     if (strlen(line) == 0)
       continue;
 
-    // Tokenize
-    Scanner scanner;
-    initScanner(&scanner, line);
-
-    // Collect tokens
-    Token tokens[256];
     int tokenCount = 0;
-
     bool scanError = false;
-    for (;;) {
-      Token token = scanToken(&scanner);
-      if (tokenCount >= 256) {
-        fprintf(stderr, "Error: Too many tokens\n");
-        scanError = true;
-        break;
-      }
-      tokens[tokenCount++] = token;
+    Token* tokens = scanAllTokens(line, &tokenCount, &scanError);
 
-      if (token.type == TOKEN_ERROR) {
-        fprintf(stderr, "Error: %.*s\n", token.length, token.start);
-        scanError = true;
-        break;
-      }
-
-      if (token.type == TOKEN_EOF)
-        break;
-    }
-
-    if (scanError) {
+    if (!tokens || scanError) {
+      free(tokens);
       continue;
     }
 
@@ -173,6 +207,7 @@ static void repl() {
     Parser parser;
     initParser(&parser, tokens, tokenCount, line);
     StmtList *statements = parse(&parser);
+    free(tokens);
 
     if (statements == NULL || statements->count == 0) {
       fprintf(stderr, "Parse error\n");
@@ -214,33 +249,12 @@ static void runFile(const char *path) {
     exit(74);
   }
 
-  // Tokenize
-  Scanner scanner;
-  initScanner(&scanner, source);
-
-  Token tokens[4096];
   int tokenCount = 0;
-
   bool scanError = false;
-  for (;;) {
-    Token token = scanToken(&scanner);
-    if (tokenCount >= 4096) {
-      fprintf(stderr, "Error: Too many tokens\n");
-      scanError = true;
-      break;
-    }
-    tokens[tokenCount++] = token;
+  Token* tokens = scanAllTokens(source, &tokenCount, &scanError);
 
-    if (token.type == TOKEN_ERROR) {
-      scanError = true;
-      break;
-    }
-
-    if (token.type == TOKEN_EOF)
-      break;
-  }
-
-  if (scanError) {
+  if (!tokens || scanError) {
+    free(tokens);
     trackSource(&vm, source);
     freeVM(&vm);
     exit(65);
@@ -250,6 +264,7 @@ static void runFile(const char *path) {
   Parser parser;
   initParser(&parser, tokens, tokenCount, source);
   StmtList *statements = parse(&parser);
+  free(tokens);
 
   if (parser.hadError || statements == NULL || statements->count == 0) {
     if (!parser.hadError) {
@@ -592,6 +607,11 @@ int main(int argc, const char *argv[]) {
     // REPL mode
     repl();
   } else if (argc == 2) {
+    if (strcmp(argv[1], "inspect") == 0) {
+      fprintf(stderr, "Usage: proxpl inspect <file> [format]\n");
+      freeVM(&vm);
+      return 1;
+    }
     // File execution mode
     runFile(argv[1]);
   } else if (argc >= 3) {
@@ -611,26 +631,30 @@ int main(int argc, const char *argv[]) {
       char* source = readFile(argv[2]);
       if (!source) {
           fprintf(stderr, "Could not open file '%s'.\n", argv[2]);
+          freeVM(&vm);
           return 1;
       }
       
-      Scanner scanner;
-      initScanner(&scanner, source);
-      Token tokens[4096];
       int tokenCount = 0;
-      while (tokenCount < 4095) {
-          Token t = scanToken(&scanner);
-          tokens[tokenCount++] = t;
-          if (t.type == TOKEN_EOF) break;
+      bool scanError = false;
+      Token* tokens = scanAllTokens(source, &tokenCount, &scanError);
+      if (!tokens || scanError) {
+          free(tokens);
+          free(source);
+          freeVM(&vm);
+          return 1;
       }
       
       Parser parser;
       initParser(&parser, tokens, tokenCount, source);
       StmtList* program = parse(&parser);
+      free(tokens);
       
-      if (!program) {
+      if (!program || parser.hadError) {
           fprintf(stderr, "[Inspector] Parsing failed.\n");
+          if (program) freeStmtList(program);
           free(source);
+          freeVM(&vm);
           return 1;
       }
       
@@ -645,29 +669,26 @@ int main(int argc, const char *argv[]) {
           printf("[Inspector] Bytecode Dump:\n");
           fflush(stdout);
           
-          initVM(&vm);
-          registerStdLib(&vm);
-          
-          printf("[Inspector] VM Initialized.\n");
-          fflush(stdout);
-          
           ObjFunction* function = newFunction();
-          push(&vm, OBJ_VAL(function));
-          
-          printf("[Inspector] Generating bytecode...\n");
-          fflush(stdout);
-          
-          if (generateBytecode(program, function)) {
-              printf("[Inspector] Bytecode generated successfully. Disassembling...\n");
-              fflush(stdout);
-              disassembleChunk(&function->chunk, "script");
+          if (!function) {
+              fprintf(stderr, "[Inspector] Out of memory.\n");
           } else {
-              printf("[Inspector] Failed to generate bytecode.\n");
+              push(&vm, OBJ_VAL(function));
+              
+              printf("[Inspector] Generating bytecode...\n");
               fflush(stdout);
+              
+              if (generateBytecode(program, function)) {
+                  printf("[Inspector] Bytecode generated successfully. Disassembling...\n");
+                  fflush(stdout);
+                  disassembleChunk(&function->chunk, "script");
+              } else {
+                  printf("[Inspector] Failed to generate bytecode.\n");
+                  fflush(stdout);
+              }
+              
+              pop(&vm);
           }
-          
-          pop(&vm);
-          freeVM(&vm);
           printf("[Inspector] Bytecode dump complete.\n");
           fflush(stdout);
       } else if (strcmp(format, "--llvm") == 0) {
@@ -678,6 +699,7 @@ int main(int argc, const char *argv[]) {
       
       freeStmtList(program);
       free(source);
+      freeVM(&vm);
       return 0;
       
     } else if (strcmp(command, "build") == 0) {
@@ -703,24 +725,34 @@ int main(int argc, const char *argv[]) {
           freeVM(&vm);
           return 1;
         }
-        Scanner scanner;
-        initScanner(&scanner, source);
-        Token tokens[4096];
         int tokenCount = 0;
-        while (tokenCount < 4095) {
-          Token t = scanToken(&scanner);
-          tokens[tokenCount++] = t;
-          if (t.type == TOKEN_EOF) break;
+        bool scanError = false;
+        Token* tokens = scanAllTokens(source, &tokenCount, &scanError);
+        if (!tokens || scanError) {
+          free(tokens);
+          free(source);
+          freeVM(&vm);
+          return 1;
         }
         Parser parser;
         initParser(&parser, tokens, tokenCount, source);
         StmtList* program = parse(&parser);
+        free(tokens);
+        if (!program || parser.hadError) {
+          fprintf(stderr, "[WASM] Failed to parse '%s'.\n", inputFile);
+          if (program) freeStmtList(program);
+          free(source);
+          freeVM(&vm);
+          return 1;
+        }
 
         char outWasm[512];
         char outPrefix[512];
         if (outputFile) {
           snprintf(outWasm, sizeof(outWasm), "%s", outputFile);
-          snprintf(outPrefix, sizeof(outPrefix), "app");
+          snprintf(outPrefix, sizeof(outPrefix), "%s", outputFile);
+          char* dot = strrchr(outPrefix, '.');
+          if (dot && dot > outPrefix) *dot = '\0';
         } else {
           snprintf(outWasm, sizeof(outWasm), "app.wasm");
           snprintf(outPrefix, sizeof(outPrefix), "app");
@@ -738,6 +770,7 @@ int main(int argc, const char *argv[]) {
         } else {
           fprintf(stderr, "[WASM] Failed to compile to WebAssembly.\n");
         }
+        freeStmtList(program);
         free(source);
         freeVM(&vm);
         return 0;
