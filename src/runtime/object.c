@@ -29,7 +29,7 @@ static Obj *allocateObject(size_t size, ObjType type) {
   return object;
 }
 
-ObjFunction *newFunction() {
+ObjFunction *newFunction(void) {
   ObjFunction *function = ALLOCATE_OBJ(ObjFunction, OBJ_FUNCTION);
   function->arity = 0;
   function->upvalueCount = 0;
@@ -37,6 +37,7 @@ ObjFunction *newFunction() {
   function->access = ACCESS_PUBLIC;
   function->isStatic = false;
   function->isAbstract = false;
+  function->ownerClass = NULL;
   function->cache = NULL;
   initChunk(&function->chunk); // Requires chunk.h
   return function;
@@ -53,6 +54,7 @@ ObjForeign *newForeign(ObjString* name, void* library, void* function) {
   foreign->name = name;
   foreign->library = library;
   foreign->function = function;
+  foreign->finalizer = NULL;
   return foreign;
 }
 
@@ -130,30 +132,46 @@ void printObject(Value value) {
   case OBJ_NATIVE:
     printf("<native fn>");
     break;
-  case OBJ_MODULE:
-    printf("<module %s>", ((ObjModule*)AS_OBJ(value))->name->chars);
+  case OBJ_MODULE: {
+    ObjModule *mod = (ObjModule*)AS_OBJ(value);
+    printf("<module %s>", mod->name ? mod->name->chars : "unknown");
     break;
-  case OBJ_CLOSURE:
-    printObject(OBJ_VAL(((ObjClosure*)AS_OBJ(value))->function));
+  }
+  case OBJ_CLOSURE: {
+    ObjClosure *cl = (ObjClosure*)AS_OBJ(value);
+    if (cl->function) printObject(OBJ_VAL(cl->function));
+    else printf("<closure>");
     break;
+  }
   case OBJ_UPVALUE:
     printf("upvalue");
     break;
-  case OBJ_CLASS:
-    printf("<class %s>", ((struct ObjClass*)AS_OBJ(value))->name->chars);
+  case OBJ_CLASS: {
+    struct ObjClass *klass = (struct ObjClass*)AS_OBJ(value);
+    printf("<class %s>", klass->name ? klass->name->chars : "anonymous");
     break;
-  case OBJ_INTERFACE:
-    printf("<interface %s>", ((ObjInterface*)AS_OBJ(value))->name->chars);
+  }
+  case OBJ_INTERFACE: {
+    ObjInterface *iface = (ObjInterface*)AS_OBJ(value);
+    printf("<interface %s>", iface->name ? iface->name->chars : "anonymous");
     break;
-  case OBJ_INSTANCE:
-    printf("<instance %s>", ((struct ObjInstance*)AS_OBJ(value))->klass->name->chars);
+  }
+  case OBJ_INSTANCE: {
+    struct ObjInstance *inst = (struct ObjInstance*)AS_OBJ(value);
+    printf("<instance %s>", (inst->klass && inst->klass->name) ? inst->klass->name->chars : "anonymous");
     break;
-  case OBJ_BOUND_METHOD:
-    printObject(OBJ_VAL(((struct ObjBoundMethod*)AS_OBJ(value))->method->function));
+  }
+  case OBJ_BOUND_METHOD: {
+    struct ObjBoundMethod *bm = (struct ObjBoundMethod*)AS_OBJ(value);
+    if (bm->method && bm->method->function) printObject(OBJ_VAL(bm->method->function));
+    else printf("<bound method>");
     break;
-  case OBJ_FOREIGN:
-    printf("<foreign fn %s>", ((ObjForeign*)AS_OBJ(value))->name->chars);
+  }
+  case OBJ_FOREIGN: {
+    ObjForeign *f = (ObjForeign*)AS_OBJ(value);
+    printf("<foreign fn %s>", f->name ? f->name->chars : "unknown");
     break;
+  }
   case OBJ_LIST:
     printf("[list]");
     break;
@@ -165,26 +183,40 @@ void printObject(Value value) {
     break;
   case OBJ_TENSOR: {
       ObjTensor *t = (ObjTensor*)AS_OBJ(value);
-      printf("<tensor %d", t->dims[0]);
-      for(int i=1; i<t->dimCount; i++) printf("x%d", t->dims[i]);
-      printf(">");
+      if (t->dimCount <= 0 || t->dims == NULL) {
+          printf("<tensor empty>");
+      } else {
+          printf("<tensor %d", t->dims[0]);
+          for (int i = 1; i < t->dimCount; i++) printf("x%d", t->dims[i]);
+          printf(">");
+      }
       break;
   }
-  case OBJ_CONTEXT:
-    printf("<context %s>", AS_CONTEXT(value)->name->chars);
+  case OBJ_CONTEXT: {
+    ObjContext *ctx = AS_CONTEXT(value);
+    printf("<context %s>", ctx->name ? ctx->name->chars : "anonymous");
     break;
-  case OBJ_LAYER:
-    printf("<layer %s>", AS_LAYER(value)->name->chars);
+  }
+  case OBJ_LAYER: {
+    ObjLayer *layer = AS_LAYER(value);
+    printf("<layer %s>", layer->name ? layer->name->chars : "anonymous");
     break;
-  case OBJ_INTENT:
-    printf("<intent %s>", AS_INTENT(value)->name->chars);
+  }
+  case OBJ_INTENT: {
+    ObjIntent *intent = AS_INTENT(value);
+    printf("<intent %s>", intent->name ? intent->name->chars : "anonymous");
     break;
-  case OBJ_RESOLVER:
-    printf("<resolver %s>", AS_RESOLVER(value)->name->chars);
+  }
+  case OBJ_RESOLVER: {
+    ObjResolver *res = AS_RESOLVER(value);
+    printf("<resolver %s>", res->name ? res->name->chars : "anonymous");
     break;
-  case OBJ_ACTOR:
-    printf("<actor %s>", AS_ACTOR(value)->name->chars);
+  }
+  case OBJ_ACTOR: {
+    ObjActor *actor = AS_ACTOR(value);
+    printf("<actor %s>", actor->name ? actor->name->chars : "anonymous");
     break;
+  }
   case OBJ_CHANNEL:
     printf("<channel>");
     break;
@@ -263,7 +295,7 @@ struct ObjBoundMethod *newBoundMethod(Value receiver, ObjClosure *method) {
   return bound;
 }
 
-struct ObjList *newList() {
+struct ObjList *newList(void) {
   struct ObjList *list = ALLOCATE_OBJ(struct ObjList, OBJ_LIST);
   list->count = 0;
   list->capacity = 0;
@@ -271,33 +303,52 @@ struct ObjList *newList() {
   return list;
 }
 
-struct ObjDictionary *newDictionary() {
+struct ObjDictionary *newDictionary(void) {
   struct ObjDictionary *dict = ALLOCATE_OBJ(struct ObjDictionary, OBJ_DICTIONARY);
   initTable(&dict->items);
   return dict;
 }
 
 ObjTensor *newTensor(int dimCount, int *dims, double *data) {
+    if (dimCount < 0) dimCount = 0;
     ObjTensor *tensor = ALLOCATE_OBJ(ObjTensor, OBJ_TENSOR);
     tensor->dimCount = dimCount;
-    
-    // Copy dimensions
-    tensor->dims = ALLOCATE(int, dimCount);
-    memcpy(tensor->dims, dims, sizeof(int) * dimCount);
-    
-    // Calculate size
-    int size = 1;
-    for(int i=0; i<dimCount; i++) size *= dims[i];
-    tensor->size = size;
-    
-    // Copy data if provided, else zero init
-    tensor->data = ALLOCATE(double, size);
-    if(data) {
-        memcpy(tensor->data, data, sizeof(double) * size);
-    } else {
-        memset(tensor->data, 0, sizeof(double) * size);
+    tensor->dims = NULL;
+    tensor->size = 0;
+    tensor->data = NULL;
+
+    push(&vm, OBJ_VAL(tensor));
+
+    if (dimCount > 0 && dims != NULL) {
+        tensor->dims = ALLOCATE(int, dimCount);
+        memcpy(tensor->dims, dims, sizeof(int) * (size_t)dimCount);
+
+        long long total = 1;
+        for (int i = 0; i < dimCount; i++) {
+            int d = dims[i] < 0 ? 0 : dims[i];
+            if (d == 0) {
+                total = 0;
+                break;
+            }
+            if (total > 100000000LL / d) {
+                total = 100000000LL;
+                break;
+            }
+            total *= d;
+        }
+        tensor->size = (int)total;
+
+        if (tensor->size > 0) {
+            tensor->data = ALLOCATE(double, tensor->size);
+            if (data != NULL) {
+                memcpy(tensor->data, data, sizeof(double) * (size_t)tensor->size);
+            } else {
+                memset(tensor->data, 0, sizeof(double) * (size_t)tensor->size);
+            }
+        }
     }
-    
+
+    pop(&vm);
     return tensor;
 }
 
@@ -329,7 +380,11 @@ void intentAddResolver(ObjIntent* intent, ObjClosure* resolver) {
   if (intent->resolverCapacity < intent->resolverCount + 1) {
     int oldCapacity = intent->resolverCapacity;
     intent->resolverCapacity = GROW_CAPACITY(oldCapacity);
+    push(&vm, OBJ_VAL(intent));
+    push(&vm, OBJ_VAL(resolver));
     intent->resolvers = GROW_ARRAY(ObjClosure*, intent->resolvers, oldCapacity, intent->resolverCapacity);
+    pop(&vm);
+    pop(&vm);
   }
   intent->resolvers[intent->resolverCount++] = resolver;
 }
@@ -355,19 +410,21 @@ ObjActor *newActor(ObjString *name) {
 }
 
 ObjChannel *newChannel(int capacity) {
+  if (capacity < 0) capacity = 0;
   ObjChannel *channel = ALLOCATE_OBJ(ObjChannel, OBJ_CHANNEL);
   channel->capacity = capacity;
   channel->count = 0;
-  if (capacity > 0) {
-      channel->buffer = ALLOCATE(Value, capacity);
-      for (int i=0; i<capacity; i++) channel->buffer[i] = NULL_VAL;
-  } else {
-      channel->buffer = NULL;
-  }
+  channel->buffer = NULL;
   channel->head = 0;
   channel->tail = 0;
   channel->isClosed = false;
   channel->waitingReceivers = NULL;
   channel->waitingSenders = NULL;
+  if (capacity > 0) {
+      push(&vm, OBJ_VAL(channel));
+      channel->buffer = ALLOCATE(Value, capacity);
+      for (int i = 0; i < capacity; i++) channel->buffer[i] = NULL_VAL;
+      pop(&vm);
+  }
   return channel;
 }
