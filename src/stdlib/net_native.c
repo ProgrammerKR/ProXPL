@@ -66,29 +66,29 @@ static Value native_accept(int argCount, Value* args) {
     
     printf("[Net] Async Accept... (Simulated Immediate Success)\n");
 
-    // Mock new connection - protect the string before passing to newForeign
+    // Mock new connection - protect strings and objects across allocations
     ObjString* tag = copyString("TCPSocket", 9);
     push(&vm, OBJ_VAL(tag));
     ObjForeign* conn = newForeign(tag, (void*)(intptr_t)socket_counter++, NULL);
     pop(&vm);
-    
-    // We return a "Task" that is already completed for MDV/Stub purposes
-    // Or we should allow the VM to construct a Task wrapping this value?
-    // Let's assume idiomatic ProXPL: `let conn = await server.accept()`
-    // This native fn should return a Task object.
+    push(&vm, OBJ_VAL(conn));
     
     ObjTask* task = newTask(NULL, NULL);
     task->completed = true;
     task->result = OBJ_VAL(conn);
+    pop(&vm); // conn
     return OBJ_VAL(task);
 }
 
 // net.read(socket) -> Task<String>
 static Value native_read(int argCount, Value* args) {
-    // printf("[Net] Async Read...\n");
+    (void)argCount; (void)args;
     ObjTask* task = newTask(NULL, NULL);
+    push(&vm, OBJ_VAL(task));
+    const char* req = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
     task->completed = true;
-    task->result = OBJ_VAL(copyString("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", 36));
+    task->result = OBJ_VAL(copyString(req, (int)strlen(req)));
+    pop(&vm);
     return OBJ_VAL(task);
 }
 
