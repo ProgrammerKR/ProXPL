@@ -178,14 +178,20 @@ static void synchronize(Parser *p) {
 
 static bool isAtEnd(Parser *p) { return peek(p).type == TOKEN_EOF; }
 
-static Token peek(Parser *p) { return p->tokens[p->current]; }
+static Token peek(Parser *p) {
+    if (p->current >= p->count) return p->tokens[p->count - 1];
+    return p->tokens[p->current];
+}
 
 static Token peekNext(Parser *p) {
-    if (isAtEnd(p)) return p->tokens[p->current];
+    if (isAtEnd(p) || p->current + 1 >= p->count) return peek(p);
     return p->tokens[p->current + 1];
 }
 
-static Token previous(Parser *p) { return p->tokens[p->current - 1]; }
+static Token previous(Parser *p) {
+    if (p->current <= 0) return p->tokens[0];
+    return p->tokens[p->current - 1];
+}
 
 static Token advance(Parser *p) {
   if (!isAtEnd(p))
@@ -310,6 +316,9 @@ static bool isValidTensorDimensions(ExprList *elements, int *outDims, int *outDi
                 if (subDims[j] != firstSubDims[j]) return false;
             }
         }
+        
+        // Prevent writing past fixed 16-element dimension buffers
+        if (firstSubDimCount >= 16) return false;
         
         // Build output dimensions: [current_count, sub_dims...]
         outDims[0] = elements->count;
@@ -490,6 +499,7 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
     strcat(opName, "()");
   } else {
     parserError(p, "Invalid operator in operator overloading.");
+    if (contextCondition) freeExpr(contextCondition);
     return NULL;
   }
 
@@ -689,6 +699,7 @@ static Stmt *classDecl(Parser *p) {
 
     // Check for class fields: let, const, var
     if (match(p, 3, TOKEN_LET, TOKEN_CONST, TOKEN_VAR)) {
+      bool isFieldConst = (previous(p).type == TOKEN_CONST);
       Token fieldToken = consume(p, TOKEN_IDENTIFIER, "Expect field name.");
       char *fieldName = tokenToString(fieldToken);
       if (match(p, 1, TOKEN_COLON)) {
@@ -705,12 +716,7 @@ static Stmt *classDecl(Parser *p) {
         initializer = expression(p);
       }
       match(p, 1, TOKEN_SEMICOLON);
-      // Pass isStatic to createVarDeclStmt? Wait, createVarDeclStmt has (name, initializer, isConst, isTemporal, ttl, line, col). 
-      // How do I represent static fields? The plan says: "STMT_CLASS_DECL... If a static field has an initializer, emit bytecode to set the property on the class".
-      // But we need to add isStatic to VarDeclStmt AST node? Let's check AST.h if it exists. 
-      // Actually, if I look at `parser.c` line 681: `Stmt *fieldStmt = createVarDeclStmt(fieldName, initializer, false, false, 0, fieldToken.line, 0);`
-      // Where does isStatic go? Let me just modify createVarDeclStmt call to add isStatic if I can, but I don't have its definition here. Let's just set `fieldStmt->as.var_decl.isStatic = isStatic;` after creation!
-      Stmt *fieldStmt = createVarDeclStmt(fieldName, initializer, false, false, 0, fieldToken.line, 0);
+      Stmt *fieldStmt = createVarDeclStmt(fieldName, initializer, isFieldConst, false, 0, fieldToken.line, 0);
       fieldStmt->as.var_decl.isStatic = isStatic;
       appendStmt(methods, fieldStmt);
       free(fieldName);
@@ -755,6 +761,7 @@ static Stmt *interfaceDecl(Parser *p) {
         // Interface methods are public abstract by default
         bool isAsync = false;
         if (match(p, 1, TOKEN_ASYNC)) isAsync = true;
+        match(p, 1, TOKEN_FUNC);
         
         // Pass isAbstract = true to allow semicolon body
         Stmt *method = funcDecl(p, "method", isAsync, ACCESS_PUBLIC, false, true, NULL);
@@ -778,6 +785,7 @@ static Stmt *traitDecl(Parser *p) {
     while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
         bool isAsync = false;
         if (match(p, 1, TOKEN_ASYNC)) isAsync = true;
+        match(p, 1, TOKEN_FUNC);
         
         // Traits can have default implementations, so we don't force isAbstract
         // We can look ahead to see if there's a '{' or ';' after parameters
@@ -909,11 +917,17 @@ static Stmt *useDecl(Parser *p) {
       break;
     }
 
-    // Build module path
-    char path[256] = "";
+    // Build module path safely without fixed-buffer overflow
     Token part = advance(p);
     char *partStr = tokenToString(part);
-    strcat(path, partStr);
+    size_t pathLen = strlen(partStr);
+    size_t pathCap = pathLen + 64;
+    char *path = (char *)malloc(pathCap);
+    if (!path) {
+      free(partStr);
+      break;
+    }
+    memcpy(path, partStr, pathLen + 1);
     free(partStr);
 
     while (match(p, 1, TOKEN_SLASH) || match(p, 1, TOKEN_DOT)) {
@@ -923,22 +937,28 @@ static Stmt *useDecl(Parser *p) {
           parserError(p, "Expect module part after separator.");
           break;
       }
-      strcat(path, "."); // Normalize to dot internally? Or keep as is? 
-      // The user uses dots (std.io). PROX might use dots or slashes.
-      // Let's standardise to dots for internal representation if that's what `vm` expects?
-      // `stdlib_core.c` registers "std.native.io".
-      // If user types `use std.io`, we get `std.io`.
-      // If user types `use std/io`, we get `std.io` if we normalize?
-      // The original code was: `strcat(path, "/");`
-      // Let's change it to just append the separator found? 
-      // Actually `stdlib_core.c` uses dots. So let's normalize to dots.
       partStr = tokenToString(part);
-      strcat(path, partStr);
+      size_t partLen = strlen(partStr);
+      if (pathLen + 1 + partLen + 1 > pathCap) {
+          size_t newCap = pathCap * 2;
+          while (newCap < pathLen + 1 + partLen + 1) newCap *= 2;
+          char *newPath = (char *)realloc(path, newCap);
+          if (!newPath) {
+              free(partStr);
+              break;
+          }
+          path = newPath;
+          pathCap = newCap;
+      }
+      path[pathLen++] = '.';
+      memcpy(path + pathLen, partStr, partLen + 1);
+      pathLen += partLen;
       free(partStr);
     }
 
     appendString(modules, path);
     if (strcmp(path, "std.ui") == 0) p->uiEnabled = true;
+    free(path);
   } while (match(p, 1, TOKEN_COMMA));
 
   consume(p, TOKEN_SEMICOLON, "Expect ';'.");
@@ -948,21 +968,24 @@ static Stmt *useDecl(Parser *p) {
 
 static Stmt *externDecl(Parser *p) {
     Token libToken = consume(p, TOKEN_STRING, "Expect library path string.");
-    // Strip surrounding quotes: token.start points to first char, token.length includes both quotes
-    int libLen = libToken.length - 2;  // exclude the 2 quote characters
-    char *libPath = (char *)malloc(libLen + 1);
-    if (libLen > 0) {
-        memcpy(libPath, libToken.start + 1, libLen);  // skip opening quote
+    int libLen = (libToken.type == TOKEN_STRING && libToken.length >= 2) ? libToken.length - 2 : 0;
+    char *libPath = (char *)malloc((size_t)libLen + 1);
+    if (libPath) {
+        if (libLen > 0) memcpy(libPath, libToken.start + 1, (size_t)libLen);
+        libPath[libLen] = '\0';
+    } else {
+        libPath = strdup("");
     }
-    libPath[libLen] = '\0';
 
     Token symToken = consume(p, TOKEN_STRING, "Expect symbol name string.");
-    int symLen = symToken.length - 2;
-    char *symName = (char *)malloc(symLen + 1);
-    if (symLen > 0) {
-        memcpy(symName, symToken.start + 1, symLen);  // skip opening quote
+    int symLen = (symToken.type == TOKEN_STRING && symToken.length >= 2) ? symToken.length - 2 : 0;
+    char *symName = (char *)malloc((size_t)symLen + 1);
+    if (symName) {
+        if (symLen > 0) memcpy(symName, symToken.start + 1, (size_t)symLen);
+        symName[symLen] = '\0';
+    } else {
+        symName = strdup("");
     }
-    symName[symLen] = '\0';
     
     consume(p, TOKEN_FUNC, "Expect 'func' after extern strings.");
     Token nameToken = consume(p, TOKEN_IDENTIFIER, "Expect function name.");
@@ -1092,7 +1115,7 @@ static Stmt *statement(Parser *p) {
     if (match(p, 1, TOKEN_UI_ACTION)) return uiActionDecl(p);
 
     // Generic UI Component (fallback for other UI tokens)
-    if (match(p, 30, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
+    if (match(p, 31, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
               TOKEN_UI_IMAGE, TOKEN_UI_LINK, TOKEN_UI_LIST, TOKEN_UI_ITEM, TOKEN_UI_SECTION,
               TOKEN_UI_NAV, TOKEN_UI_HEADER, TOKEN_UI_FOOTER, TOKEN_UI_ICON, TOKEN_UI_FORM,
               TOKEN_UI_LABEL, TOKEN_UI_SELECT, TOKEN_UI_OPTION,
@@ -1111,7 +1134,7 @@ static Stmt *forStmt(Parser *p) {
   Stmt *initializer = NULL;
   if (match(p, 1, TOKEN_SEMICOLON)) {
     // No initializer
-  } else if (match(p, 2, TOKEN_LET, TOKEN_CONST)) {
+  } else if (match(p, 3, TOKEN_LET, TOKEN_CONST, TOKEN_VAR)) {
     initializer = varDecl(p);
   } else {
     initializer = exprStmt(p);
@@ -1174,7 +1197,7 @@ static Stmt *switchStmt(Parser *p) {
 
       StmtList *caseStmts = createStmtList();
       while (!check(p, TOKEN_CASE) && !check(p, TOKEN_DEFAULT) &&
-             !check(p, TOKEN_RIGHT_BRACE)) {
+             !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
         appendStmt(caseStmts, statement(p));
       }
 
@@ -1182,11 +1205,18 @@ static Stmt *switchStmt(Parser *p) {
     } else if (match(p, 1, TOKEN_DEFAULT)) {
       consume(p, TOKEN_COLON, "Expect ':'.");
 
+      if (defaultCase) {
+        parserError(p, "Duplicate 'default' branch in switch.");
+        freeStmtList(defaultCase);
+      }
       defaultCase = createStmtList();
       while (!check(p, TOKEN_CASE) && !check(p, TOKEN_DEFAULT) &&
-             !check(p, TOKEN_RIGHT_BRACE)) {
+             !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
         appendStmt(defaultCase, statement(p));
       }
+    } else {
+      parserError(p, "Expect 'case' or 'default' in switch body.");
+      advance(p);
     }
   }
 
@@ -1199,7 +1229,7 @@ static Stmt *tryStmt(Parser *p) {
   consume(p, TOKEN_LEFT_BRACE, "Expect '{'.");
   StmtList *tryBlock = block(p);
 
-  StmtList *catchBlock = createStmtList();
+  StmtList *catchBlock = NULL;
   char *catchVar = strdup("err");
   StmtList *finallyBlock = NULL;
 
@@ -1213,6 +1243,8 @@ static Stmt *tryStmt(Parser *p) {
     }
     consume(p, TOKEN_LEFT_BRACE, "Expect '{'.");
     catchBlock = block(p);
+  } else {
+    catchBlock = createStmtList();
   }
 
   if (match(p, 1, TOKEN_FINALLY)) {
@@ -1342,22 +1374,120 @@ static Stmt *exprStmt(Parser *p) {
 
 static Expr *expression(Parser *p) { return assignment(p); }
 
+static const char *compoundAssignOp(PxTokenType type) {
+  switch (type) {
+    case TOKEN_PLUS_EQUAL: return "+";
+    case TOKEN_MINUS_EQUAL: return "-";
+    case TOKEN_STAR_EQUAL: return "*";
+    case TOKEN_SLASH_EQUAL: return "/";
+    case TOKEN_PERCENT_EQUAL: return "%";
+    case TOKEN_AMPERSAND_EQUAL: return "&";
+    case TOKEN_PIPE_EQUAL: return "|";
+    case TOKEN_CARET_EQUAL: return "^";
+    case TOKEN_STAR_STAR_EQUAL: return "**";
+    case TOKEN_LESS_LESS_EQUAL: return "<<";
+    case TOKEN_GREATER_GREATER_EQUAL: return ">>";
+    default: return NULL;
+  }
+}
+
+static Expr *cloneSimpleExpr(Expr *expr) {
+  if (!expr) return NULL;
+  switch (expr->type) {
+    case EXPR_VARIABLE:
+      return createVariableExpr(expr->as.variable.name, expr->line, expr->column);
+    case EXPR_THIS:
+      return createThisExpr(expr->line, expr->column);
+    case EXPR_LITERAL:
+      return createLiteralExpr(expr->as.literal.value, expr->line, expr->column);
+    case EXPR_GET: {
+      Expr *obj = cloneSimpleExpr(expr->as.get.object);
+      if (!obj) return NULL;
+      return createGetExpr(obj, expr->as.get.name, expr->line, expr->column);
+    }
+    case EXPR_INDEX: {
+      Expr *tgt = cloneSimpleExpr(expr->as.index.target);
+      Expr *idx = cloneSimpleExpr(expr->as.index.index);
+      if (!tgt || !idx) {
+        freeExpr(tgt);
+        freeExpr(idx);
+        return NULL;
+      }
+      return createIndexExpr(tgt, idx, expr->line, expr->column);
+    }
+    case EXPR_GROUPING: {
+      Expr *inner = cloneSimpleExpr(expr->as.grouping.expression);
+      if (!inner) return NULL;
+      return createGroupingExpr(inner, expr->line, expr->column);
+    }
+    default:
+      return NULL;
+  }
+}
+
 static Expr *assignment(Parser *p) {
   Expr *expr = actorMessaging(p);
 
-  if (match(p, 3, TOKEN_EQUAL, TOKEN_PLUS_EQUAL, TOKEN_MINUS_EQUAL)) {
+  if (match(p, 12, TOKEN_EQUAL, TOKEN_PLUS_EQUAL, TOKEN_MINUS_EQUAL,
+            TOKEN_STAR_EQUAL, TOKEN_SLASH_EQUAL, TOKEN_PERCENT_EQUAL,
+            TOKEN_AMPERSAND_EQUAL, TOKEN_PIPE_EQUAL, TOKEN_CARET_EQUAL,
+            TOKEN_STAR_STAR_EQUAL, TOKEN_LESS_LESS_EQUAL, TOKEN_GREATER_GREATER_EQUAL)) {
     Token equals = previous(p);
     Expr *value = assignment(p);
+    const char *op = compoundAssignOp(equals.type);
 
     if (expr->type == EXPR_VARIABLE) {
-      return createAssignExpr(expr->as.variable.name, value, equals.line, 0);
+      if (op) {
+        Expr *rhs = createBinaryExpr(expr, op, value, equals.line, 0);
+        return createAssignExpr(expr->as.variable.name, rhs, equals.line, 0);
+      }
+      Expr *assignExpr = createAssignExpr(expr->as.variable.name, value, equals.line, 0);
+      freeExpr(expr);
+      return assignExpr;
     } else if (expr->type == EXPR_GET) {
-      return createSetExpr(expr->as.get.object, expr->as.get.name, value, equals.line, 0);
+      if (op) {
+        Expr *lhsRead = cloneSimpleExpr(expr);
+        if (!lhsRead) {
+          parserError(p, "Compound assignment target object must not contain complex expressions.");
+          freeExpr(expr);
+          freeExpr(value);
+          return NULL;
+        }
+        Expr *rhs = createBinaryExpr(lhsRead, op, value, equals.line, 0);
+        Expr *setExpr = createSetExpr(expr->as.get.object, expr->as.get.name, rhs, equals.line, 0);
+        expr->as.get.object = NULL;
+        freeExpr(expr);
+        return setExpr;
+      }
+      Expr *setExpr = createSetExpr(expr->as.get.object, expr->as.get.name, value, equals.line, 0);
+      expr->as.get.object = NULL;
+      freeExpr(expr);
+      return setExpr;
     } else if (expr->type == EXPR_INDEX) {
-      return createSetIndexExpr(expr->as.index.target, expr->as.index.index, value, equals.line, 0);
+      if (op) {
+        Expr *lhsRead = cloneSimpleExpr(expr);
+        if (!lhsRead) {
+          parserError(p, "Compound index assignment target must not contain complex expressions.");
+          freeExpr(expr);
+          freeExpr(value);
+          return NULL;
+        }
+        Expr *rhs = createBinaryExpr(lhsRead, op, value, equals.line, 0);
+        Expr *setIdxExpr = createSetIndexExpr(expr->as.index.target, expr->as.index.index, rhs, equals.line, 0);
+        expr->as.index.target = NULL;
+        expr->as.index.index = NULL;
+        freeExpr(expr);
+        return setIdxExpr;
+      }
+      Expr *setIdxExpr = createSetIndexExpr(expr->as.index.target, expr->as.index.index, value, equals.line, 0);
+      expr->as.index.target = NULL;
+      expr->as.index.index = NULL;
+      freeExpr(expr);
+      return setIdxExpr;
     }
     
     parserError(p, "Invalid assignment target.");
+    freeExpr(value);
   }
 
   return expr;
@@ -1621,6 +1751,25 @@ static Expr *call(Parser *p) {
           default:
               isUnwrap = false;
       }
+
+      if (isUnwrap && (next.type == TOKEN_PLUS || next.type == TOKEN_MINUS)) {
+          // Disambiguate ternary `cond ? -1 : 1` from unwrap `res? + 1`
+          int depth = 0;
+          for (int k = p->current + 2; k < p->count; k++) {
+              PxTokenType tt = p->tokens[k].type;
+              if (tt == TOKEN_LEFT_PAREN || tt == TOKEN_LEFT_BRACKET || tt == TOKEN_LEFT_BRACE) {
+                  depth++;
+              } else if (tt == TOKEN_RIGHT_PAREN || tt == TOKEN_RIGHT_BRACKET || tt == TOKEN_RIGHT_BRACE) {
+                  if (depth == 0) break;
+                  depth--;
+              } else if (depth == 0 && (tt == TOKEN_SEMICOLON || tt == TOKEN_COMMA || tt == TOKEN_EOF)) {
+                  break;
+              } else if (depth == 0 && tt == TOKEN_COLON) {
+                  isUnwrap = false;
+                  break;
+              }
+          }
+      }
       
       if (isUnwrap) {
           advance(p);
@@ -1699,10 +1848,18 @@ static Expr *primary(Parser *p) {
     ExprList *parts = createExprList();
 
     const char *current = start;
-    char buffer[4096];
+    size_t bufCap = 256;
+    char *buffer = (char *)malloc(bufCap);
     int bufLen = 0;
 
-    while (current < end) {
+    while (current < end && buffer != NULL) {
+      if (bufLen + 4 > (int)bufCap) {
+        size_t newCap = bufCap * 2;
+        char *newBuf = (char *)realloc(buffer, newCap);
+        if (!newBuf) break;
+        buffer = newBuf;
+        bufCap = newCap;
+      }
       if (*current == '\\') {
         if (current + 1 < end && *(current + 1) == '$' && current + 2 < end && *(current + 2) == '{') {
           buffer[bufLen++] = '$';
@@ -1759,26 +1916,48 @@ static Expr *primary(Parser *p) {
         }
 
         int exprLen = (int)(current - exprStart);
-        char *exprCode = (char *)malloc(exprLen + 1);
-        memcpy(exprCode, exprStart, exprLen);
-        exprCode[exprLen] = '\0';
+        char *exprCode = (char *)malloc((size_t)exprLen + 1);
+        if (exprCode) {
+          memcpy(exprCode, exprStart, (size_t)exprLen);
+          exprCode[exprLen] = '\0';
 
-        Scanner subScanner;
-        initScanner(&subScanner, exprCode);
-        Token subTokens[256];
-        int subCount = 0;
-        while (subCount < 255) {
-          Token t = scanToken(&subScanner);
-          subTokens[subCount++] = t;
-          if (t.type == TOKEN_EOF) break;
+          Scanner subScanner;
+          initScanner(&subScanner, exprCode);
+          int subCap = 64;
+          int subCount = 0;
+          Token *subTokens = (Token *)malloc(sizeof(Token) * (size_t)subCap);
+          if (subTokens) {
+            for (;;) {
+              if (subCount + 1 >= subCap) {
+                int newSubCap = subCap * 2;
+                Token *grown = (Token *)realloc(subTokens, sizeof(Token) * (size_t)newSubCap);
+                if (!grown) break;
+                subTokens = grown;
+                subCap = newSubCap;
+              }
+              Token t = scanToken(&subScanner);
+              subTokens[subCount++] = t;
+              if (t.type == TOKEN_EOF) break;
+            }
+            if (subCount == 0 || subTokens[subCount - 1].type != TOKEN_EOF) {
+              Token eofTok;
+              eofTok.type = TOKEN_EOF;
+              eofTok.start = "";
+              eofTok.length = 0;
+              eofTok.line = token.line;
+              eofTok.column = 0;
+              subTokens[subCount++] = eofTok;
+            }
+            Parser subParser;
+            initParser(&subParser, subTokens, subCount, exprCode);
+            Expr *interpolatedExpr = expression(&subParser);
+            if (interpolatedExpr) {
+              appendExpr(parts, interpolatedExpr);
+            }
+            free(subTokens);
+          }
+          free(exprCode);
         }
-        Parser subParser;
-        initParser(&subParser, subTokens, subCount, exprCode);
-        Expr *interpolatedExpr = expression(&subParser);
-        if (interpolatedExpr) {
-          appendExpr(parts, interpolatedExpr);
-        }
-        free(exprCode);
 
         if (current < end && *current == '}') current++; // Skip closing }
         continue;
@@ -1787,10 +1966,11 @@ static Expr *primary(Parser *p) {
       buffer[bufLen++] = *current++;
     }
 
-    if (bufLen > 0 || parts->count == 0) {
+    if (buffer && (bufLen > 0 || parts->count == 0)) {
       buffer[bufLen] = '\0';
       appendExpr(parts, createLiteralExpr(OBJ_VAL(copyString(buffer, bufLen)), token.line, 0));
     }
+    free(buffer);
 
     return createTemplateLiteralExpr(parts, token.line, token.column);
   }
@@ -1968,7 +2148,7 @@ static Stmt *nodeDecl(Parser *p) {
 
 static Stmt *distributedDecl(Parser *p) {
     // distributed type Ledger { ... }
-    consume(p, TOKEN_TYPEOF, "Expect 'type' after distributed.");
+    consume(p, TOKEN_TYPE_KW, "Expect 'type' after distributed.");
     Token nameTok = consume(p, TOKEN_IDENTIFIER, "Expect type name.");
     char *name = tokenToString(nameTok);
     
@@ -2079,6 +2259,7 @@ static Stmt *tensorDecl(Parser *p) {
     consume(p, TOKEN_SEMICOLON, "Expect ';'.");
     
     Stmt *stmt = createTensorDeclStmt(name, dataType, dims, dimCount, initializer, line, 0);
+    FREE_ARRAY(int, dims, dimCap);
     free(dataType);
     free(name);
     return stmt;
