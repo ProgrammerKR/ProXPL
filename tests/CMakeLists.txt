@@ -25,6 +25,22 @@ add_prox_c_test(bytecode_tests vm/bytecode_tests.c)
 add_prox_c_test(test_opcode_roundtrip vm/test_opcode_roundtrip.c)
 add_prox_c_test(test_opcode_values vm/test_opcode_values.c)
 
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/run_empty_stdin.cmake"
+"if(WIN32)
+  set(_null_dev NUL)
+else()
+  set(_null_dev /dev/null)
+endif()
+execute_process(
+  COMMAND \"\${PROXPL}\" \"\${TEST_FILE}\"
+  INPUT_FILE \"\${_null_dev}\"
+  RESULT_VARIABLE _rc
+)
+if(NOT _rc EQUAL 0)
+  message(FATAL_ERROR \"Test exited with code \${_rc}\")
+endif()
+")
+
 # --- Helper macro for registering .prox test suites ---
 macro(add_prox_script_suite SUITE_NAME SUITE_DIR LABEL_NAME)
     file(GLOB_RECURSE SUITE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/${SUITE_DIR}/*.prox")
@@ -32,16 +48,21 @@ macro(add_prox_script_suite SUITE_NAME SUITE_DIR LABEL_NAME)
         get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
 
         # Exclude specific tests with known platform-specific issues
-        if(WIN32 AND TEST_NAME STREQUAL "v1_6_3_features")
-            continue()
-        endif()
         if(NOT WIN32 AND TEST_NAME STREQUAL "ffi_test")
             continue()
         endif()
 
         set(TEST_IDENTIFIER "${SUITE_NAME}_${TEST_NAME}")
-        add_test(NAME "${TEST_IDENTIFIER}"
-                 COMMAND $<TARGET_FILE:proxpl> "${TEST_FILE}")
+        if(TEST_NAME STREQUAL "repro_input" OR TEST_NAME STREQUAL "repro_import")
+            add_test(NAME "${TEST_IDENTIFIER}"
+                     COMMAND "${CMAKE_COMMAND}"
+                             "-DPROXPL=$<TARGET_FILE:proxpl>"
+                             "-DTEST_FILE=${TEST_FILE}"
+                             -P "${CMAKE_CURRENT_BINARY_DIR}/run_empty_stdin.cmake")
+        else()
+            add_test(NAME "${TEST_IDENTIFIER}"
+                     COMMAND $<TARGET_FILE:proxpl> "${TEST_FILE}")
+        endif()
         set_tests_properties("${TEST_IDENTIFIER}" PROPERTIES
             LABELS "${LABEL_NAME};script"
             TIMEOUT 10
