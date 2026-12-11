@@ -65,6 +65,7 @@ class Math {
     }
     
     static func cbrt(x) {
+        if (x < 0) return -pow(-x, 1.0 / 3.0);
         return pow(x, 1.0 / 3.0);
     }
     
@@ -247,6 +248,7 @@ class Math {
     }
     
     static func lcm(a, b) {
+        if (a == 0 or b == 0) return 0;
         return abs(a * b) / Math.gcd(a, b);
     }
     
@@ -282,11 +284,13 @@ class Math {
     
     // Normalize value to 0-1 range
     static func normalize(value, minVal, maxVal) {
+        if (maxVal == minVal) return 0;
         return (value - minVal) / (maxVal - minVal);
     }
     
     // Map value from one range to another
     static func map(value, inMin, inMax, outMin, outMax) {
+        if (inMax == inMin) return outMin;
         return outMin + (outMax - outMin) * ((value - inMin) / (inMax - inMin));
     }
 }
