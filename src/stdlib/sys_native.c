@@ -5,6 +5,8 @@
 //   Copyright © 2025. ProXentix India Pvt. Ltd.  All rights reserved.
 // --------------------------------------------------
 
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,7 +67,10 @@ static void defineModuleConst(ObjModule* module, const char* name, Value value) 
 static Value sys_exit(int argCount, Value* args) {
     int code = 0;
     if (argCount > 0 && IS_NUMBER(args[0])) {
-        code = (int)AS_NUMBER(args[0]);
+        double raw = AS_NUMBER(args[0]);
+        if (isfinite(raw) && raw >= (double)INT_MIN && raw <= (double)INT_MAX) {
+            code = (int)raw;
+        }
     }
     exit(code);
 }
@@ -89,22 +94,28 @@ static Value sys_set_env(int argCount, Value* args) {
     
     const char* key = AS_CSTRING(args[0]);
     const char* val = AS_CSTRING(args[1]);
+    if (!key || key[0] == '\0' || !val) return BOOL_VAL(false);
     
-    setenv(key, val, 1);
-    return NIL_VAL;
+    return BOOL_VAL(setenv(key, val, 1) == 0);
 }
 
 // cwd() -> String
 static Value sys_cwd(int argCount, Value* args) {
-    char buffer[1024];
-    if (getcwd(buffer, sizeof(buffer)) != NULL) {
-        return OBJ_VAL(copyString(buffer, (int)strlen(buffer)));
+    (void)argCount;
+    (void)args;
+    char* cwd = getcwd(NULL, 0);
+    if (cwd != NULL) {
+        ObjString* res = copyString(cwd, (int)strlen(cwd));
+        free(cwd);
+        return OBJ_VAL(res);
     }
     return NIL_VAL;
 }
 
 // args() -> List<String> 
 static Value sys_args(int argCount, Value* args) {
+    (void)argCount;
+    (void)args;
     if (vm.cliArgs) return OBJ_VAL(vm.cliArgs);
     return NIL_VAL;
 }
@@ -113,11 +124,12 @@ static Value sys_args(int argCount, Value* args) {
 static Value sys_exec(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return NUMBER_VAL(-1);
     const char* command = AS_CSTRING(args[0]);
+    if (!command || command[0] == '\0') return NUMBER_VAL(-1);
     int result = system(command);
     return NUMBER_VAL((double)result);
 }
 
-ObjModule* create_std_sys_module() {
+ObjModule* create_std_sys_module(void) {
     ObjString* name = copyString("std.native.sys", 14);
     push(&vm, OBJ_VAL(name));
     ObjModule* module = newModule(name);
@@ -130,8 +142,15 @@ ObjModule* create_std_sys_module() {
     defineModuleFn(module, "args", sys_args);
     defineModuleFn(module, "exec", sys_exec);
     
-    defineModuleConst(module, "OS_NAME", OBJ_VAL(copyString(OS_NAME_STR, strlen(OS_NAME_STR))));
-    defineModuleConst(module, "ARCH", OBJ_VAL(copyString(ARCH_STR, strlen(ARCH_STR))));
+    Value osVal = OBJ_VAL(copyString(OS_NAME_STR, (int)strlen(OS_NAME_STR)));
+    push(&vm, osVal);
+    defineModuleConst(module, "OS_NAME", osVal);
+    pop(&vm);
+
+    Value archVal = OBJ_VAL(copyString(ARCH_STR, (int)strlen(ARCH_STR)));
+    push(&vm, archVal);
+    defineModuleConst(module, "ARCH", archVal);
+    pop(&vm);
 
     pop(&vm);
     pop(&vm);
