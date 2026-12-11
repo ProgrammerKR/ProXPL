@@ -10,6 +10,7 @@
 #include <stdarg.h>
 #include <stdlib.h> // Required for exit()
 #include <math.h>
+#include <limits.h>
 
 
 
@@ -43,6 +44,7 @@ static void resetStack(VM *pvm) {
 void initVM(VM *pvm) { 
     resetStack(pvm);
     pvm->objects = NULL;
+    pvm->openUpvalues = NULL;
     initGC(pvm); // CRITICAL: Initialize GC state
     initTable(&pvm->globals);
     initTable(&pvm->strings);
@@ -51,9 +53,15 @@ void initVM(VM *pvm) {
     pvm->sourceCount = 0;
     pvm->sourceCapacity = 0;
     initImporter(&pvm->importer);
+    pvm->initString = NULL;
+    pvm->cliArgs = NULL;
+    memset(pvm->activeContextStack, 0, sizeof(pvm->activeContextStack));
+    pvm->activeContextCount = 0;
+    pvm->hasExceptionJump = false;
+    pvm->hadRuntimeError = false;
+    memset(&pvm->metrics, 0, sizeof(pvm->metrics));
     pvm->initString = copyString("init", 4);
     pvm->cliArgs = newList(); 
-    pvm->activeContextCount = 0;
 }
 
 void freeVM(VM *pvm) {
@@ -100,26 +108,40 @@ void runtimeError(VM* pvm, const char* format, ...) {
   vsnprintf(message, sizeof(message), format, args);
   va_end(args);
 
+  pvm->hadRuntimeError = true;
+
   // Search for an exception handler in the call stack
   for (int i = pvm->frameCount - 1; i >= 0; i--) {
       CallFrame* frame = &pvm->frames[i];
       ObjFunction* function = frame->closure->function;
-      size_t instruction = frame->ip - function->chunk.code - 1;
+      size_t instruction = (frame->ip > function->chunk.code)
+          ? (size_t)(frame->ip - function->chunk.code - 1)
+          : 0;
 
       // Check if instruction falls in any handler range
       for (int h = 0; h < function->chunk.exceptionHandlers.count; h++) {
           ExceptionHandler* handler = &function->chunk.exceptionHandlers.handlers[h];
           if (instruction >= handler->start_ip && instruction < handler->end_ip) {
+              Value* newTop = (handler->stack_depth >= 0)
+                  ? (frame->slots + handler->stack_depth)
+                  : (frame->slots + 1 + function->arity);
+              if (newTop < frame->slots) newTop = frame->slots;
+              if (newTop >= pvm->stack + STACK_MAX) newTop = pvm->stack + STACK_MAX - 1;
+
+              closeUpvalues(pvm, newTop);
+
               // Found a handler! Unwind stack to this frame.
               pvm->frameCount = i + 1;
-              pvm->stackTop = frame->slots + function->arity; // Approximate stack reset
+              pvm->stackTop = newTop;
               
               // Set IP to handler
               frame->ip = function->chunk.code + handler->handler_ip;
               
               // Push error message as a string
-              push(pvm, OBJ_VAL(copyString(message, strlen(message))));
-              longjmp(pvm->exceptionJump, 1);
+              push(pvm, OBJ_VAL(copyString(message, (int)strlen(message))));
+              if (pvm->hasExceptionJump) {
+                  longjmp(pvm->exceptionJump, 1);
+              }
               return;
           }
       }
@@ -128,22 +150,29 @@ void runtimeError(VM* pvm, const char* format, ...) {
   // No handler found, print trace
   if (pvm->frameCount == 0) {
     fprintf(stderr, "%s\n", message);
+    pvm->activeContextCount = 0;
+    closeUpvalues(pvm, pvm->stack);
     resetStack(pvm);
     return;
   }
 
   CallFrame* frame = &pvm->frames[pvm->frameCount - 1];
   ObjFunction* function = frame->closure->function;
-  size_t instruction = frame->ip - function->chunk.code - 1;
-  int line = function->chunk.lines[instruction];
+  size_t instruction = (frame->ip > function->chunk.code)
+      ? (size_t)(frame->ip - function->chunk.code - 1)
+      : 0;
+  int line = (function->chunk.lines != NULL && instruction < (size_t)function->chunk.count)
+      ? function->chunk.lines[instruction]
+      : 0;
 
   reportRuntimeError(pvm->source, line, message);
 
   for (int i = pvm->frameCount - 1; i >= 0; i--) {
     CallFrame* f = &pvm->frames[i];
     ObjFunction* fn = f->closure->function;
-    size_t inst = f->ip - fn->chunk.code - 1;
-    fprintf(stderr, "  [line %d] in ", fn->chunk.lines[inst]);
+    size_t inst = (f->ip > fn->chunk.code) ? (size_t)(f->ip - fn->chunk.code - 1) : 0;
+    int fLine = (fn->chunk.lines != NULL && inst < (size_t)fn->chunk.count) ? fn->chunk.lines[inst] : 0;
+    fprintf(stderr, "  [line %d] in ", fLine);
     if (fn->name == NULL) {
       fprintf(stderr, "script\n");
     } else {
@@ -151,6 +180,8 @@ void runtimeError(VM* pvm, const char* format, ...) {
     }
   }
 
+  pvm->activeContextCount = 0;
+  closeUpvalues(pvm, pvm->stack);
   resetStack(pvm);
 }
 
@@ -328,7 +359,20 @@ static bool resolveContextualMethod(VM* pvm, ObjString* name, Value* result) {
     return false;
 }
 
+static inline bool doubleToIntChecked(double d, int* out) {
+    if (!isfinite(d) || d < (double)INT_MIN || d > (double)INT_MAX) return false;
+    *out = (int)d;
+    return true;
+}
+
+static inline bool doubleToInt64Checked(double d, int64_t* out) {
+    if (!isfinite(d) || d < -9223372036854775808.0 || d >= 9223372036854775808.0) return false;
+    *out = (int64_t)d;
+    return true;
+}
+
 static inline bool checkInstanceOperator(VM* pvm, Value receiver, const char* opName) {
+    (void)pvm;
     if (!IS_INSTANCE(receiver)) return false;
     ObjInstance* instance = AS_INSTANCE(receiver);
     ObjString* opStr = copyString(opName, (int)strlen(opName));
@@ -347,8 +391,9 @@ static Value valueToObjString(Value val) {
     if (IS_NUMBER(val)) {
         char buffer[64];
         double num = AS_NUMBER(val);
-        if (num == (int64_t)num) {
-            snprintf(buffer, sizeof(buffer), "%lld", (long long)num);
+        int64_t inum = 0;
+        if (doubleToInt64Checked(num, &inum) && num == (double)inum) {
+            snprintf(buffer, sizeof(buffer), "%lld", (long long)inum);
         } else {
             snprintf(buffer, sizeof(buffer), "%.14g", num);
         }
@@ -363,9 +408,20 @@ static Value valueToObjString(Value val) {
     return OBJ_VAL(copyString("<object>", 8));
 }
 
-// Helper functions moved to vm_helpers.c to avoid duplication
+static InterpretResult runExImpl(VM* pvm, int targetFrameCount);
 
 static InterpretResult runEx(VM* pvm, int targetFrameCount) {
+    jmp_buf prevJump;
+    memcpy(&prevJump, &pvm->exceptionJump, sizeof(jmp_buf));
+    bool prevHasJump = pvm->hasExceptionJump;
+    pvm->hasExceptionJump = true;
+    InterpretResult res = runExImpl(pvm, targetFrameCount);
+    memcpy(&pvm->exceptionJump, &prevJump, sizeof(jmp_buf));
+    pvm->hasExceptionJump = prevHasJump;
+    return res;
+}
+
+static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
   CallFrame* frame = &pvm->frames[pvm->frameCount - 1];
   
   /* REGISTER CACHING: Keep the most accessed pointers in local variables.
@@ -497,7 +553,8 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       [OP_POP_JUMP_IF_FALSE] = &&DO_OP_POP_JUMP_IF_FALSE,
       [OP_CALL_SELF] = &&DO_OP_CALL_SELF,
       [OP_INC_LOCAL] = &&DO_OP_INC_LOCAL,
-      [OP_DEC_LOCAL] = &&DO_OP_DEC_LOCAL
+      [OP_DEC_LOCAL] = &&DO_OP_DEC_LOCAL,
+      [OP_HALT] = &&DO_OP_HALT
   };
   #pragma GCC diagnostic pop
 
@@ -590,6 +647,11 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       STORE_FRAME();          /* sync stackTop so GC is safe during dictionary allocation */
       ObjDictionary* dict = newDictionary();
       LOAD_FRAME();
+      if ((size_t)(stackTop - pvm->stack) < (size_t)(count * 2)) {
+          STORE_FRAME();
+          runtimeError(pvm, "Stack underflow building dictionary.");
+          return INTERPRET_RUNTIME_ERROR;
+      }
       PUSH(OBJ_VAL(dict)); 
       for (int i = 0; i < count; i++) {
           Value val = stackTop[-2];
@@ -609,21 +671,22 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
   }
   
   CASE_OP(OP_GET_INDEX) {
-      Value indexVal = *(--stackTop);
-      Value targetVal = *(--stackTop);
+      Value targetVal = stackTop[-2];
+      Value indexVal = stackTop[-1];
       if (IS_LIST(targetVal)) {
-          if (!IS_NUMBER(indexVal)) {
+          int index = 0;
+          if (!IS_NUMBER(indexVal) || !doubleToIntChecked(AS_NUMBER(indexVal), &index)) {
               STORE_FRAME();
-              runtimeError(pvm, "List index must be a number.");
+              runtimeError(pvm, "List index must be a finite integer number.");
               return INTERPRET_RUNTIME_ERROR;
           }
           ObjList* list = AS_LIST(targetVal);
-          int index = (int)AS_NUMBER(indexVal);
           if (index < 0 || index >= list->count) {
               STORE_FRAME();
               runtimeError(pvm, "List index out of bounds.");
               return INTERPRET_RUNTIME_ERROR;
           }
+          stackTop -= 2;
           PUSH(list->items[index]);
       } else if (IS_DICTIONARY(targetVal)) {
           if (!IS_STRING(indexVal)) {
@@ -633,44 +696,52 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           }
           ObjDictionary* dict = AS_DICTIONARY(targetVal);
           Value val;
+          stackTop -= 2;
           if (tableGet(&dict->items, AS_STRING(indexVal), &val)) {
               PUSH(val);
           } else {
               PUSH(NULL_VAL); 
           }
       } else if (IS_TENSOR(targetVal)) {
-          if (!IS_NUMBER(indexVal)) {
+          int index = 0;
+          if (!IS_NUMBER(indexVal) || !doubleToIntChecked(AS_NUMBER(indexVal), &index)) {
               STORE_FRAME();
-              runtimeError(pvm, "Tensor index must be a number.");
+              runtimeError(pvm, "Tensor index must be a finite integer number.");
               return INTERPRET_RUNTIME_ERROR;
           }
           ObjTensor* t = AS_TENSOR(targetVal);
-          int index = (int)AS_NUMBER(indexVal);
-          if (index < 0 || index >= t->dims[0]) {
+          if (t->dimCount <= 0 || t->dims == NULL || index < 0 || index >= t->dims[0]) {
               STORE_FRAME();
               runtimeError(pvm, "Tensor index out of bounds.");
               return INTERPRET_RUNTIME_ERROR;
           }
           if (t->dimCount == 1) {
+              stackTop -= 2;
               PUSH(NUMBER_VAL(t->data[index]));
           } else {
               int newDimCount = t->dimCount - 1;
               int* newDims = &t->dims[1];
               int subSize = 1;
-              for(int i = 0; i < newDimCount; i++) subSize *= newDims[i];
+              for (int i = 0; i < newDimCount; i++) subSize *= newDims[i];
               double* newData = &t->data[index * subSize];
+              STORE_FRAME();
               ObjTensor* subTensor = newTensor(newDimCount, newDims, newData);
+              LOAD_FRAME();
+              stackTop -= 2;
               PUSH(OBJ_VAL(subTensor));
           }
-      } else if (IS_INSTANCE(targetVal) && checkInstanceOperator(pvm, targetVal, "operator[]")) {
-          PUSH(targetVal);
-          PUSH(indexVal);
+      } else if (IS_INSTANCE(targetVal)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator[]", 10);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, targetVal, "operator[]")) {
+              ObjString* opStr = copyString("operator[]", 10);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Can only index lists and dictionaries.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Can only index lists and dictionaries.");
@@ -684,13 +755,13 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       Value indexVal = stackTop[-2];
       Value targetVal = stackTop[-3];
       if (IS_LIST(targetVal)) {
-          if (!IS_NUMBER(indexVal)) {
+          int index = 0;
+          if (!IS_NUMBER(indexVal) || !doubleToIntChecked(AS_NUMBER(indexVal), &index)) {
               STORE_FRAME();
-              runtimeError(pvm, "List index must be a number.");
+              runtimeError(pvm, "List index must be a finite integer number.");
               return INTERPRET_RUNTIME_ERROR;
           }
           ObjList* list = AS_LIST(targetVal);
-          int index = (int)AS_NUMBER(indexVal);
           if (index < 0 || index >= list->count) {
               STORE_FRAME();
               runtimeError(pvm, "List index out of bounds.");
@@ -710,13 +781,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           tableSet(&dict->items, AS_STRING(indexVal), value);
           stackTop -= 3;
           PUSH(value);
-      } else if (IS_INSTANCE(targetVal) && checkInstanceOperator(pvm, targetVal, "operator[]=")) {
+      } else if (IS_INSTANCE(targetVal)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator[]=", 11);
-          if (!invoke(opStr, 2, pvm)) {
+          if (checkInstanceOperator(pvm, targetVal, "operator[]=")) {
+              ObjString* opStr = copyString("operator[]=", 11);
+              if (!invoke(opStr, 2, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Can only index lists and dictionaries.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Can only index lists and dictionaries.");
@@ -776,20 +852,20 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       ObjString* name = READ_STRING();
       ObjFunction* func = frame->closure->function;
 
-      /* GIC FAST PATH: If we have a valid entry cached for this table state, use it. */
-      if (func->cache != NULL) {
-          GICEntry* cache = &((GICEntry*)func->cache)[(size_t)(ip - 1 - func->chunk.code)];
-          if (cache->entries == pvm->globals.entries && cache->entry->key == name) {
-              PUSH(cache->entry->value);
+      if (pvm->activeContextCount > 0) {
+          Value value;
+          STORE_FRAME();
+          if (resolveContextualMethod(pvm, name, &value)) {
+              PUSH(value);
               DISPATCH();
           }
       }
 
-      Value value;
-      if (pvm->activeContextCount > 0) {
-          STORE_FRAME();
-          if (resolveContextualMethod(pvm, name, &value)) {
-              PUSH(value);
+      /* GIC FAST PATH: If we have a valid entry cached for this table state, use it. */
+      if (func->cache != NULL && pvm->globals.entries != NULL) {
+          GICEntry* cache = &((GICEntry*)func->cache)[(size_t)(ip - 1 - func->chunk.code)];
+          if (cache->entries == pvm->globals.entries && cache->entry != NULL && cache->entry->key == name) {
+              PUSH(cache->entry->value);
               DISPATCH();
           }
       }
@@ -804,9 +880,11 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       
       /* Populate/Update Cache */
       if (func->cache == NULL) {
-          size_t cacheSize = sizeof(GICEntry) * func->chunk.count;
+          STORE_FRAME();
+          size_t cacheSize = sizeof(GICEntry) * (size_t)func->chunk.count;
           func->cache = reallocate(NULL, 0, cacheSize);
           memset(func->cache, 0, cacheSize);
+          LOAD_FRAME();
       }
       GICEntry* cache = &((GICEntry*)func->cache)[(size_t)(ip - 1 - func->chunk.code)];
       cache->entries = pvm->globals.entries;
@@ -894,12 +972,14 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       ObjString* name = READ_STRING();
       if (IS_INSTANCE(stackTop[-2])) {
           ObjInstance* instance = AS_INSTANCE(stackTop[-2]);
+          STORE_FRAME();
           tableSet(&instance->fields, name, stackTop[-1]);
           Value value = stackTop[-1];
           stackTop -= 2;
           PUSH(value);
       } else if (IS_CLASS(stackTop[-2])) {
           ObjClass* klass = AS_CLASS(stackTop[-2]);
+          STORE_FRAME();
           tableSet(&klass->methods, name, stackTop[-1]);
           Value value = stackTop[-1];
           stackTop -= 2;
@@ -914,6 +994,11 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
   
   CASE_OP(OP_GET_SUPER) {
       ObjString* name = READ_STRING();
+      if (!IS_CLASS(stackTop[-1])) {
+          STORE_FRAME();
+          runtimeError(pvm, "Superclass must be a class.");
+          return INTERPRET_RUNTIME_ERROR;
+      }
       ObjClass* superclass = AS_CLASS(*(--stackTop));
       STORE_FRAME();
       if (!bindMethod(superclass, name, pvm)) {
@@ -929,13 +1014,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       if (IS_NUMBER(a) && IS_NUMBER(b)) {
           stackTop -= 2;
           PUSH(BOOL_VAL(AS_NUMBER(a) == AS_NUMBER(b)));
-      } else if (IS_INSTANCE(a) && checkInstanceOperator(pvm, a, "operator==")) {
+      } else if (IS_INSTANCE(a)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator==", 10);
-          if (!invoke(opStr, 1, pvm)) {
-              return INTERPRET_RUNTIME_ERROR;
+          if (checkInstanceOperator(pvm, a, "operator==")) {
+              ObjString* opStr = copyString("operator==", 10);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              stackTop -= 2;
+              PUSH(BOOL_VAL(a == b));
           }
-          LOAD_FRAME();
       } else {
           stackTop -= 2;
           if (IS_STRING(a) && IS_STRING(b)) {
@@ -955,13 +1045,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       if (IS_NUMBER(a) && IS_NUMBER(b)) {
           stackTop -= 2;
           PUSH(BOOL_VAL(AS_NUMBER(a) != AS_NUMBER(b)));
-      } else if (IS_INSTANCE(a) && checkInstanceOperator(pvm, a, "operator!=")) {
+      } else if (IS_INSTANCE(a)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator!=", 10);
-          if (!invoke(opStr, 1, pvm)) {
-              return INTERPRET_RUNTIME_ERROR;
+          if (checkInstanceOperator(pvm, a, "operator!=")) {
+              ObjString* opStr = copyString("operator!=", 10);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              stackTop -= 2;
+              PUSH(BOOL_VAL(a != b));
           }
-          LOAD_FRAME();
       } else {
           stackTop -= 2;
           if (IS_STRING(a) && IS_STRING(b)) {
@@ -981,13 +1076,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       if (IS_NUMBER(a) && IS_NUMBER(b)) {
           stackTop -= 2;
           PUSH(BOOL_VAL(AS_NUMBER(a) > AS_NUMBER(b)));
-      } else if (IS_INSTANCE(a) && checkInstanceOperator(pvm, a, "operator>")) {
+      } else if (IS_INSTANCE(a)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator>", 9);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, a, "operator>")) {
+              ObjString* opStr = copyString("operator>", 9);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be numbers.");
@@ -1002,13 +1102,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       if (IS_NUMBER(a) && IS_NUMBER(b)) {
           stackTop -= 2;
           PUSH(BOOL_VAL(AS_NUMBER(a) >= AS_NUMBER(b)));
-      } else if (IS_INSTANCE(a) && checkInstanceOperator(pvm, a, "operator>=")) {
+      } else if (IS_INSTANCE(a)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator>=", 10);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, a, "operator>=")) {
+              ObjString* opStr = copyString("operator>=", 10);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be numbers.");
@@ -1023,13 +1128,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       if (IS_NUMBER(a) && IS_NUMBER(b)) {
           stackTop -= 2;
           PUSH(BOOL_VAL(AS_NUMBER(a) < AS_NUMBER(b)));
-      } else if (IS_INSTANCE(a) && checkInstanceOperator(pvm, a, "operator<")) {
+      } else if (IS_INSTANCE(a)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator<", 9);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, a, "operator<")) {
+              ObjString* opStr = copyString("operator<", 9);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be numbers.");
@@ -1044,13 +1154,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       if (IS_NUMBER(a) && IS_NUMBER(b)) {
           stackTop -= 2;
           PUSH(BOOL_VAL(AS_NUMBER(a) <= AS_NUMBER(b)));
-      } else if (IS_INSTANCE(a) && checkInstanceOperator(pvm, a, "operator<=")) {
+      } else if (IS_INSTANCE(a)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator<=", 10);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, a, "operator<=")) {
+              ObjString* opStr = copyString("operator<=", 10);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be numbers.");
@@ -1064,13 +1179,22 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           double b = AS_NUMBER(*(--stackTop));
           double a = AS_NUMBER(*(--stackTop));
           PUSH(NUMBER_VAL(a + b));
-      } else if (IS_INSTANCE(stackTop[-2]) && checkInstanceOperator(pvm, stackTop[-2], "operator+")) {
+      } else if (IS_INSTANCE(stackTop[-2])) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator+", 9);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, stackTop[-2], "operator+")) {
+              ObjString* opStr = copyString("operator+", 9);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else if (IS_STRING(stackTop[-1])) {
+              stackTop[-2] = valueToObjString(stackTop[-2]);
+              concatenate(pvm);
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers or strings.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else if (IS_TENSOR(stackTop[-1]) || IS_TENSOR(stackTop[-2])) {
           STORE_FRAME();
           if (performTensorArithmetic(pvm, '+')) { LOAD_FRAME(); DISPATCH(); }
@@ -1093,13 +1217,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           double b = AS_NUMBER(*(--stackTop));
           double a = AS_NUMBER(*(--stackTop));
           PUSH(NUMBER_VAL(a - b));
-      } else if (IS_INSTANCE(stackTop[-2]) && checkInstanceOperator(pvm, stackTop[-2], "operator-")) {
+      } else if (IS_INSTANCE(stackTop[-2])) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator-", 9);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, stackTop[-2], "operator-")) {
+              ObjString* opStr = copyString("operator-", 9);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           if (performTensorArithmetic(pvm, '-')) { LOAD_FRAME(); DISPATCH(); }
@@ -1114,13 +1243,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           double b = AS_NUMBER(*(--stackTop));
           double a = AS_NUMBER(*(--stackTop));
           PUSH(NUMBER_VAL(a * b));
-      } else if (IS_INSTANCE(stackTop[-2]) && checkInstanceOperator(pvm, stackTop[-2], "operator*")) {
+      } else if (IS_INSTANCE(stackTop[-2])) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator*", 9);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, stackTop[-2], "operator*")) {
+              ObjString* opStr = copyString("operator*", 9);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           if (performTensorArithmetic(pvm, '*')) { LOAD_FRAME(); DISPATCH(); }
@@ -1140,13 +1274,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           }
           double a = AS_NUMBER(*(--stackTop));
           PUSH(NUMBER_VAL(a / b));
-      } else if (IS_INSTANCE(stackTop[-2]) && checkInstanceOperator(pvm, stackTop[-2], "operator/")) {
+      } else if (IS_INSTANCE(stackTop[-2])) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator/", 9);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, stackTop[-2], "operator/")) {
+              ObjString* opStr = copyString("operator/", 9);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           if (performTensorArithmetic(pvm, '/')) { LOAD_FRAME(); DISPATCH(); }
@@ -1157,13 +1296,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
   }
   
   CASE_OP(OP_NOT) {
-      if (IS_INSTANCE(stackTop[-1]) && checkInstanceOperator(pvm, stackTop[-1], "operator!")) {
+      if (IS_INSTANCE(stackTop[-1])) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator!", 9);
-          if (!invoke(opStr, 0, pvm)) {
-              return INTERPRET_RUNTIME_ERROR;
+          if (checkInstanceOperator(pvm, stackTop[-1], "operator!")) {
+              ObjString* opStr = copyString("operator!", 9);
+              if (!invoke(opStr, 0, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              Value val = *(--stackTop);
+              PUSH(BOOL_VAL(isFalsey(val)));
           }
-          LOAD_FRAME();
       } else {
           Value val = *(--stackTop);
           PUSH(BOOL_VAL(isFalsey(val)));
@@ -1175,22 +1319,20 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       if (IS_NUMBER(stackTop[-1])) {
           stackTop[-1] = NUMBER_VAL(-AS_NUMBER(stackTop[-1]));
       } else if (IS_INSTANCE(stackTop[-1])) {
+          STORE_FRAME();
           if (checkInstanceOperator(pvm, stackTop[-1], "operator-unary")) {
-              STORE_FRAME();
               ObjString* opStr = copyString("operator-unary", 14);
               if (!invoke(opStr, 0, pvm)) {
                   return INTERPRET_RUNTIME_ERROR;
               }
               LOAD_FRAME();
           } else if (checkInstanceOperator(pvm, stackTop[-1], "operator-")) {
-              STORE_FRAME();
               ObjString* opStr = copyString("operator-", 9);
               if (!invoke(opStr, 0, pvm)) {
                   return INTERPRET_RUNTIME_ERROR;
               }
               LOAD_FRAME();
           } else {
-              STORE_FRAME();
               runtimeError(pvm, "Operand must be a number or implement operator-.");
               return INTERPRET_RUNTIME_ERROR;
           }
@@ -1282,14 +1424,21 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           DISPATCH();
       } else if (IS_NATIVE(callee)) {
           NativeFn native = AS_NATIVE(callee);
-          pvm->stackTop = stackTop;  /* sync so GC inside native sees live roots */
+          STORE_FRAME();
+          pvm->hadRuntimeError = false;
           Value result = native(argCount, stackTop - argCount);
+          if (pvm->hadRuntimeError) {
+              return INTERPRET_RUNTIME_ERROR;
+          }
+          LOAD_FRAME();
           stackTop -= argCount + 1;
           PUSH(result);
           DISPATCH();
       } else if (IS_FOREIGN(callee)) {
           ObjForeign* foreign = AS_FOREIGN(callee);
+          STORE_FRAME();
           Value result = callForeign(foreign, argCount, stackTop - argCount);
+          LOAD_FRAME();
           stackTop -= argCount + 1;
           PUSH(result);
           DISPATCH();
@@ -1302,6 +1451,11 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           DISPATCH();
       } else if (IS_BOUND_METHOD(callee)) {
           ObjBoundMethod* bound = AS_BOUND_METHOD(callee);
+          if (argCount != bound->method->function->arity) {
+              STORE_FRAME();
+              runtimeError(pvm, "Expected %d arguments but got %d.", bound->method->function->arity, argCount);
+              return INTERPRET_RUNTIME_ERROR;
+          }
           stackTop[-argCount - 1] = bound->receiver;
           if (pvm->frameCount == FRAMES_MAX) {
                STORE_FRAME();
@@ -1340,14 +1494,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           frame->slots = stackTop - argCount - 1;
           ip = frame->ip;
           DISPATCH();
-      } else if (IS_INSTANCE(callee) && checkInstanceOperator(pvm, callee, "operator()")) {
+      } else if (IS_INSTANCE(callee)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator()", 10);
-          if (!invoke(opStr, argCount, pvm)) {
-              return INTERPRET_RUNTIME_ERROR;
+          if (checkInstanceOperator(pvm, callee, "operator()")) {
+              ObjString* opStr = copyString("operator()", 10);
+              if (!invoke(opStr, argCount, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+              DISPATCH();
           }
-          LOAD_FRAME();
-          DISPATCH();
+          runtimeError(pvm, "Can only call functions, classes, and foreign functions.");
+          return INTERPRET_RUNTIME_ERROR;
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Can only call functions, classes, and foreign functions.");
@@ -1369,6 +1527,11 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
   CASE_OP(OP_SUPER_INVOKE) {
       ObjString* method = READ_STRING();
       int argCount = READ_BYTE();
+      if (!IS_CLASS(stackTop[-1])) {
+          STORE_FRAME();
+          runtimeError(pvm, "Superclass must be a class.");
+          return INTERPRET_RUNTIME_ERROR;
+      }
       Value superVal = *(--stackTop);
       ObjClass* superclass = AS_CLASS(superVal);
       STORE_FRAME();
@@ -1413,7 +1576,7 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           closeUpvalues(pvm, frame->slots);
       }
       pvm->frameCount--;
-      if (pvm->frameCount == targetFrameCount) {
+      if (pvm->frameCount <= targetFrameCount) {
         pvm->stackTop = stackTop;
         return INTERPRET_OK;
       }
@@ -1526,9 +1689,12 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           // Step 3: Optimize AST
           optimizeAST(modStmts);
 
-          // Step 4: Generate bytecode
+          // Step 4: Generate bytecode (disable GC across compilation of unrooted chunks)
+          size_t savedNextGC = pvm->nextGC;
+          pvm->nextGC = (size_t)-1;
           ObjFunction* function = newFunction();
           if (!generateBytecode(modStmts, function)) {
+              pvm->nextGC = savedNextGC;
               freeStmtList(modStmts);
               free(modTokens);
               runtimeError(pvm, "Compile error in module '%s'.", pathStr->chars);
@@ -1541,14 +1707,24 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           ObjClosure* closure = newClosure(function);
           pop(pvm);
           push(pvm, OBJ_VAL(closure));
+          pvm->nextGC = savedNextGC;
+
+          if (pvm->frameCount >= FRAMES_MAX) {
+              pop(pvm);
+              runtimeError(pvm, "Stack overflow loading module '%s'.", name->chars);
+              return INTERPRET_RUNTIME_ERROR;
+          }
           
           CallFrame* moduleFrame = &pvm->frames[pvm->frameCount++];
           moduleFrame->closure = closure;
           moduleFrame->ip = function->chunk.code;
           moduleFrame->slots = pvm->stackTop - 1;
           
+          const char* prevSource = pvm->source;
+          pvm->source = source;
           int tFrameCount = pvm->frameCount - 1;
           InterpretResult res = runEx(pvm, tFrameCount);
+          pvm->source = prevSource;
           if (res != INTERPRET_OK) {
               return res;
           }
@@ -1571,7 +1747,11 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           lastSegment = name->chars;
       }
       ObjString* bindName = copyString(lastSegment, (int)strlen(lastSegment));
+      push(pvm, OBJ_VAL(bindName));
+      push(pvm, moduleVal);
       tableSet(&pvm->globals, bindName, moduleVal);
+      pop(pvm);
+      pop(pvm);
       LOAD_FRAME();
       DISPATCH();
   }
@@ -1591,25 +1771,28 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
     }
   
   CASE_OP(OP_IMPLEMENT) {
-      Value interfaceVal = *(--stackTop);
-      Value classVal = stackTop[-1];
+      Value interfaceVal = stackTop[-1];
+      Value classVal = stackTop[-2];
       if (!IS_INTERFACE(interfaceVal) || !IS_CLASS(classVal)) {
           STORE_FRAME();
           runtimeError(pvm, "Expected interface and class.");
           return INTERPRET_RUNTIME_ERROR;
       }
       ObjClass* klass = AS_CLASS(classVal);
+      STORE_FRAME();
       klass->interfaces = GROW_ARRAY(Value, klass->interfaces, klass->interfaceCount, klass->interfaceCount + 1);
       klass->interfaces[klass->interfaceCount++] = interfaceVal;
+      stackTop--;
       DISPATCH();
   }
   
-  CASE_OP(OP_TRY)
+  CASE_OP(OP_TRY) {
+      (void)READ_SHORT();
+      DISPATCH();
+  }
   CASE_OP(OP_CATCH)
   CASE_OP(OP_END_TRY) {
-      STORE_FRAME();
-      runtimeError(pvm, "Exception handling not yet implemented.");
-      return INTERPRET_RUNTIME_ERROR;
+      DISPATCH();
   }
   
   CASE_OP(OP_MAKE_FOREIGN) {
@@ -1618,15 +1801,15 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           runtimeError(pvm, "Foreign symbol and library name must be strings.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      ObjString* symbol = AS_STRING(*(--stackTop));
-      ObjString* libName = AS_STRING(*(--stackTop));
+      ObjString* symbol = AS_STRING(stackTop[-1]);
+      ObjString* libName = AS_STRING(stackTop[-2]);
       STORE_FRAME();
       ObjForeign* foreign = loadForeign(libName, symbol);
       if (foreign == NULL) {
-          STORE_FRAME();
           runtimeError(pvm, "Failed to load foreign symbol '%s' from '%s'.", symbol->chars, libName->chars);
           return INTERPRET_RUNTIME_ERROR;
       }
+      stackTop -= 2;
       PUSH(OBJ_VAL(foreign));
       DISPATCH();
   }
@@ -1640,9 +1823,9 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
               return INTERPRET_RUNTIME_ERROR;
           }
           double a = AS_NUMBER(*(--stackTop));
-          int64_t ia = (int64_t)a;
-          int64_t ib = (int64_t)b;
-          if ((double)ia == a && (double)ib == b) {
+          int64_t ia = 0, ib = 0;
+          if (doubleToInt64Checked(a, &ia) && doubleToInt64Checked(b, &ib) &&
+              (double)ia == a && (double)ib == b) {
               if (ib == -1) {
                   PUSH(NUMBER_VAL(0.0));
               } else {
@@ -1651,13 +1834,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           } else {
               PUSH(NUMBER_VAL(fmod(a, b)));
           }
-      } else if (IS_INSTANCE(stackTop[-2]) && checkInstanceOperator(pvm, stackTop[-2], "operator%")) {
+      } else if (IS_INSTANCE(stackTop[-2])) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator%", 9);
-          if (!invoke(opStr, 1, pvm)) {
+          if (checkInstanceOperator(pvm, stackTop[-2], "operator%")) {
+              ObjString* opStr = copyString("operator%", 9);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          LOAD_FRAME();
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Operands must be numbers.");
@@ -1667,82 +1855,93 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
   }
   
   CASE_OP(OP_BIT_AND) {
-      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2])) {
+      int a = 0, b = 0;
+      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
-          runtimeError(pvm, "Operands must be numbers.");
+          runtimeError(pvm, "Operands must be 32-bit integer numbers.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      int b = (int)AS_NUMBER(*(--stackTop));
-      int a = (int)AS_NUMBER(*(--stackTop));
+      stackTop -= 2;
       PUSH(NUMBER_VAL((double)(a & b)));
       DISPATCH();
   }
   
   CASE_OP(OP_BIT_OR) {
-      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2])) {
+      int a = 0, b = 0;
+      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
-          runtimeError(pvm, "Operands must be numbers.");
+          runtimeError(pvm, "Operands must be 32-bit integer numbers.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      int b = (int)AS_NUMBER(*(--stackTop));
-      int a = (int)AS_NUMBER(*(--stackTop));
+      stackTop -= 2;
       PUSH(NUMBER_VAL((double)(a | b)));
       DISPATCH();
   }
   
   CASE_OP(OP_BIT_XOR) {
-      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2])) {
+      int a = 0, b = 0;
+      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
-          runtimeError(pvm, "Operands must be numbers.");
+          runtimeError(pvm, "Operands must be 32-bit integer numbers.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      int b = (int)AS_NUMBER(*(--stackTop));
-      int a = (int)AS_NUMBER(*(--stackTop));
+      stackTop -= 2;
       PUSH(NUMBER_VAL((double)(a ^ b)));
       DISPATCH();
   }
   
   CASE_OP(OP_BIT_NOT) {
-      if (!IS_NUMBER(stackTop[-1])) {
+      int a = 0;
+      if (!IS_NUMBER(stackTop[-1]) || !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &a)) {
           STORE_FRAME();
-          runtimeError(pvm, "Operand must be a number.");
+          runtimeError(pvm, "Operand must be a 32-bit integer number.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      int a = (int)AS_NUMBER(*(--stackTop));
+      stackTop--;
       PUSH(NUMBER_VAL((double)(~a)));
       DISPATCH();
   }
   
   CASE_OP(OP_LEFT_SHIFT) {
-      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2])) {
+      int a = 0, b = 0;
+      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
-          runtimeError(pvm, "Operands must be numbers.");
+          runtimeError(pvm, "Operands must be 32-bit integer numbers.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      int b = (int)AS_NUMBER(*(--stackTop));
       if (b < 0 || b >= 32) {
           STORE_FRAME();
           runtimeError(pvm, "Shift amount must be between 0 and 31.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      int a = (int)AS_NUMBER(*(--stackTop));
+      stackTop -= 2;
       PUSH(NUMBER_VAL((double)((uint32_t)a << b)));
       DISPATCH();
   }
   
   CASE_OP(OP_RIGHT_SHIFT) {
-      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2])) {
+      int a = 0, b = 0;
+      if (!IS_NUMBER(stackTop[-1]) || !IS_NUMBER(stackTop[-2]) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-2]), &a) ||
+          !doubleToIntChecked(AS_NUMBER(stackTop[-1]), &b)) {
           STORE_FRAME();
-          runtimeError(pvm, "Operands must be numbers.");
+          runtimeError(pvm, "Operands must be 32-bit integer numbers.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      int b = (int)AS_NUMBER(*(--stackTop));
       if (b < 0 || b >= 32) {
           STORE_FRAME();
           runtimeError(pvm, "Shift amount must be between 0 and 31.");
           return INTERPRET_RUNTIME_ERROR;
       }
-      int a = (int)AS_NUMBER(*(--stackTop));
+      stackTop -= 2;
       PUSH(NUMBER_VAL((double)((uint32_t)a >> b)));
       DISPATCH();
   }
@@ -1750,14 +1949,18 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
   CASE_OP(OP_MAT_MUL) {
       Value bVal = stackTop[-1];
       Value aVal = stackTop[-2];
-      if (IS_INSTANCE(aVal) && checkInstanceOperator(pvm, aVal, "operator@")) {
+      if (IS_INSTANCE(aVal)) {
           STORE_FRAME();
-          ObjString* opStr = copyString("operator@", 9);
-          if (!invoke(opStr, 1, pvm)) {
-              return INTERPRET_RUNTIME_ERROR;
+          if (checkInstanceOperator(pvm, aVal, "operator@")) {
+              ObjString* opStr = copyString("operator@", 9);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+              DISPATCH();
           }
-          LOAD_FRAME();
-          DISPATCH();
+          runtimeError(pvm, "Operands for '@' must be Tensors.");
+          return INTERPRET_RUNTIME_ERROR;
       }
       if (!IS_TENSOR(aVal) || !IS_TENSOR(bVal)) {
           STORE_FRAME();
@@ -1809,7 +2012,7 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       elementCount |= ((uint32_t)*ip++ << 16);
       elementCount |= ((uint32_t)*ip++ << 24);
       int dims[256]; 
-      int totalSize = 1;
+      int totalSize = (dimCount > 0) ? 1 : 0;
       for (int i = 0; i < dimCount; i++) {
            uint32_t d = 0;
            d |= ((uint32_t)*ip++); 
@@ -1835,8 +2038,8 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       STORE_FRAME();
       ObjTensor *tensor = newTensor(dimCount, dims, NULL);
       PUSH(OBJ_VAL(tensor)); 
-      if (elementCount == (uint32_t)totalSize) {
-          if (stackTop - totalSize < pvm->stack) {
+      if (elementCount == (uint32_t)totalSize && totalSize > 0) {
+          if ((size_t)(stackTop - pvm->stack) < (size_t)totalSize + 1) {
               STORE_FRAME();
               runtimeError(pvm, "Stack underflow building tensor.");
               return INTERPRET_RUNTIME_ERROR;
@@ -1848,8 +2051,13 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           Value res = *(--stackTop);
           stackTop -= totalSize;
           PUSH(res);
-      } else {
-          memset(tensor->data, 0, totalSize * sizeof(double));
+      } else if (elementCount > 0) {
+          size_t popCount = (size_t)elementCount;
+          if ((size_t)(stackTop - pvm->stack) >= popCount + 1) {
+              Value res = *(--stackTop);
+              stackTop -= popCount;
+              PUSH(res);
+          }
       }
       DISPATCH();
   }
@@ -1858,14 +2066,15 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       Value val = stackTop[-1];
       if (IS_INSTANCE(val)) {
           ObjInstance* instance = AS_INSTANCE(val);
-          Value isOkVal;
+          Value isOkVal = NIL_VAL;
+          STORE_FRAME();
           ObjString* isOkStr = copyString("isOk", 4);
           if (tableGet(&instance->fields, isOkStr, &isOkVal)) {
               if (IS_BOOL(isOkVal) && !AS_BOOL(isOkVal)) {
                   closeUpvalues(pvm, frame->slots);
                   Value result = *(--stackTop);
                   pvm->frameCount--;
-                  if (pvm->frameCount == 0) {
+                  if (pvm->frameCount <= targetFrameCount) {
                     pvm->stackTop = stackTop;
                     return INTERPRET_OK;
                   }
@@ -1875,7 +2084,7 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
                   ip = frame->ip;
                   DISPATCH();
               } else {
-                  Value okVal;
+                  Value okVal = NIL_VAL;
                   ObjString* valStr = copyString("value", 5);
                   tableGet(&instance->fields, valStr, &okVal);
                   stackTop--; // POP
@@ -1884,14 +2093,14 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
               }
           }
           
-          Value hasValueVal;
+          Value hasValueVal = NIL_VAL;
           ObjString* hasValueStr = copyString("hasValue", 8);
           if (tableGet(&instance->fields, hasValueStr, &hasValueVal)) {
               if (IS_BOOL(hasValueVal) && !AS_BOOL(hasValueVal)) {
                   closeUpvalues(pvm, frame->slots);
                   Value result = *(--stackTop);
                   pvm->frameCount--;
-                  if (pvm->frameCount == targetFrameCount) {
+                  if (pvm->frameCount <= targetFrameCount) {
                     pvm->stackTop = stackTop;
                     return INTERPRET_OK;
                   }
@@ -1901,7 +2110,7 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
                   ip = frame->ip;
                   DISPATCH();
               } else {
-                  Value someVal;
+                  Value someVal = NIL_VAL;
                   ObjString* valStr = copyString("value", 5);
                   tableGet(&instance->fields, valStr, &someVal);
                   stackTop--; // POP
@@ -1910,6 +2119,7 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
               }
           }
       }
+      STORE_FRAME();
       runtimeError(pvm, "Attempted to use '?' operator on a value that is neither Result nor Option.");
       return INTERPRET_RUNTIME_ERROR;
   }
@@ -1975,7 +2185,7 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
       targetConst |= ((uint32_t)*ip++ << 16);
       targetConst |= ((uint32_t)*ip++ << 24);
       
-      Value handlerVal = *(--stackTop);
+      Value handlerVal = stackTop[-1];
       STORE_FRAME();
       
       if (!IS_CLOSURE(handlerVal)) {
@@ -1995,13 +2205,22 @@ static InterpretResult runEx(VM* pvm, int targetFrameCount) {
           return INTERPRET_RUNTIME_ERROR;
       }
       
-      PUSH(OBJ_VAL(newResolver(name, (int)targetConst, handler)));
+      ObjResolver* resolver = newResolver(name, (int)targetConst, handler);
+      stackTop--;
+      PUSH(OBJ_VAL(resolver));
       DISPATCH();
+  }
+
+  CASE_OP(OP_HALT) {
+      pvm->stackTop = stackTop;
+      return INTERPRET_OK;
   }
 
 #ifdef __GNUC__
   trap: {
-      runtimeError(pvm, "Unknown opcode %d.", frame->ip[-1]);
+      STORE_FRAME();
+      uint8_t badOp = (frame->ip > frame->closure->function->chunk.code) ? frame->ip[-1] : 0;
+      runtimeError(pvm, "Unknown opcode %d.", badOp);
       return INTERPRET_RUNTIME_ERROR;
   }
 #endif
