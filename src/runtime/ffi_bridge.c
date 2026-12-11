@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <limits.h>
 
 #include "../include/common.h"
 #include "../include/object.h"
@@ -25,6 +27,7 @@
 #endif
 
 ObjForeign* loadForeign(ObjString* libraryPath, ObjString* symbolName) {
+    if (!symbolName) return NULL;
     void* handle = NULL;
     void* symbol = NULL;
 
@@ -39,11 +42,14 @@ ObjForeign* loadForeign(ObjString* libraryPath, ObjString* symbolName) {
     }
     
     if (!handle) {
-        // Failed to load library
         return NULL;
     }
 
     symbol = (void*)GetProcAddress((HMODULE)handle, symName);
+    if (!symbol) {
+        if (libName) FreeLibrary((HMODULE)handle);
+        return NULL;
+    }
 #else
     if (libName) {
         if (strcmp(libName, "msvcrt.dll") == 0) {
@@ -58,74 +64,55 @@ ObjForeign* loadForeign(ObjString* libraryPath, ObjString* symbolName) {
         handle = dlopen(NULL, RTLD_LAZY | RTLD_GLOBAL);
     }
 
-
     if (!handle) {
         return NULL;
     }
 
     symbol = dlsym(handle, symName);
-#endif
-
     if (!symbol) {
-        // Symbol not found. 
-        // We might want to close handle if we opened it, but for now we assume 
-        // libraries might be reused or it's fine to leak handle until exit.
+        if (libName && strcmp(libName, "msvcrt.dll") != 0) dlclose(handle);
         return NULL;
     }
+#endif
 
     return newForeign(symbolName, handle, symbol);
 }
 
 Value callForeign(ObjForeign* foreign, int argCount, Value* args) {
+    if (!foreign || !foreign->function || argCount < 0) return NIL_VAL;
 #ifndef USE_LIBFFI
+    (void)args;
     printf("FFI not enabled in this build.\n");
     return NIL_VAL;
 #else
-    if (!foreign->function) return NIL_VAL;
-
-    ffi_cif cif;
-    ffi_type** argTypes = (ffi_type**)malloc(sizeof(ffi_type*) * argCount);
-    void** argValues = (void**)malloc(sizeof(void*) * argCount);
-    
-    // We need storage for the raw values passed to ffi_call
-    // union to handle different types
     typedef union {
         int i;
         double d;
         char* p;
         long long l;
     } ArgStorage;
-    
-    ArgStorage* storage = (ArgStorage*)malloc(sizeof(ArgStorage) * argCount);
+
+    ffi_type** argTypes = NULL;
+    void** argValues = NULL;
+    ArgStorage* storage = NULL;
+
+    if (argCount > 0) {
+        argTypes = (ffi_type**)malloc(sizeof(ffi_type*) * (size_t)argCount);
+        argValues = (void**)malloc(sizeof(void*) * (size_t)argCount);
+        storage = (ArgStorage*)malloc(sizeof(ArgStorage) * (size_t)argCount);
+        if (!argTypes || !argValues || !storage) {
+            free(argTypes);
+            free(argValues);
+            free(storage);
+            return NIL_VAL;
+        }
+    }
 
     for (int i = 0; i < argCount; i++) {
         Value val = args[i];
         if (IS_NUMBER(val)) {
-            // Check if it's an integer or strict float? 
-            // ProXPL uses double for everything.
-            // If we want to support C ints, we might auto-detect?
-            // "Infer" strategy:
-            // If it has no fractional part, pass as int?
-            // No, that's dangerous. 'puts' expects char*, 'abs' expects int.
-            // BUT 'sin' expects double.
-            // Safe bet for C FFI without signatures:
-            // We really need signatures.
-            // Plan said: "Infer", but also:
-            // "Number -> double"
-            // "String -> char*"
-            // "Bool -> int"
-            
-            // So we stick to double. C int functions might receive garbage if they read 64-bit double as int.
-            // WAIT. `puts` takes `const char*`.
-            // `abs` takes `int`.
-            // Calling `abs(double)` via FFI expecting `int` will fail/crash.
-            // C ABI is strict.
-            // We MUST support int.
-            // Let's check if the double value is exactly an integer.
             double n = AS_NUMBER(val);
-            if ((double)(int)n == n) {
-               // It's an integer. Pass as int.
-               // This is heuristically better for typical C APIs.
+            if (isfinite(n) && n >= (double)INT_MIN && n <= (double)INT_MAX && (double)(int)n == n) {
                argTypes[i] = &ffi_type_sint;
                storage[i].i = (int)n;
                argValues[i] = &storage[i].i;
@@ -147,43 +134,22 @@ Value callForeign(ObjForeign* foreign, int argCount, Value* args) {
             storage[i].p = NULL;
             argValues[i] = &storage[i].p;
         } else {
-            // Pass pointer to object handle
             argTypes[i] = &ffi_type_pointer;
             storage[i].p = (void*)AS_OBJ(val);
             argValues[i] = &storage[i].p;
         }
     }
 
-    // Default return type: int (most common)
-    // Ideally we'd support double too.
-    // Let's use ffi_type_pointer sized return buffer and cast?
-    // ffi_type_sint is platform int.
-    
-    // We'll prepare for an 'int' return for now as 'puts' returns int.
-    // To support double return, we'd need syntax override.
-    ffi_status status = ffi_prep_cif(&cif, FFI_DEFAULT_ABI, argCount, &ffi_type_pointer, argTypes);
-    
-    // Using pointer-sized return buffer to catch int/ptr.
-    // If it returns double, we might read garbage.
-    void* resultPtr = NULL; // storage for return
-    
-    // Actually, ffi_call writes result to the pointer provided.
-    // It must effectively be sizeof(return_type).
-    // Let's use a generic large buffer.
-    long long retStorage = 0;
-    
-    // Temporarily forcing int return for `puts`.
-    // ffi_type_sint
-    status = ffi_prep_cif(&cif, FFI_DEFAULT_ABI, argCount, &ffi_type_sint, argTypes);
+    ffi_cif cif;
+    ffi_arg retStorage = 0;
+    ffi_status status = ffi_prep_cif(&cif, FFI_DEFAULT_ABI, (unsigned int)argCount, &ffi_type_sint, argTypes);
     
     if (status == FFI_OK) {
         ffi_call(&cif, FFI_FN(foreign->function), &retStorage, argValues);
-        
         free(argTypes);
         free(argValues);
         free(storage);
-        
-        return NUMBER_VAL((double)(int)retStorage);
+        return NUMBER_VAL((double)(int)(ffi_sarg)retStorage);
     }
     
     free(argTypes);
