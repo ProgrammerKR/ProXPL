@@ -32,16 +32,16 @@ static void defineModuleFn(ObjModule* module, const char* name, NativeFn functio
 static Value native_md5(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return NIL_VAL;
     
-    const char *str = AS_CSTRING(args[0]);
+    ObjString* s = AS_STRING(args[0]);
     unsigned char digest[16];
     MD5_CTX ctx;
     MD5_Init(&ctx);
-    MD5_Update(&ctx, (const unsigned char*)str, strlen(str));
+    MD5_Update(&ctx, (const unsigned char*)s->chars, (size_t)s->length);
     MD5_Final(digest, &ctx);
 
     char buffer[33];
     for(int i = 0; i < 16; i++) {
-        sprintf(&buffer[i*2], "%02x", digest[i]);
+        snprintf(&buffer[i*2], 3, "%02x", digest[i]);
     }
     buffer[32] = '\0';
     
@@ -52,16 +52,16 @@ static Value native_md5(int argCount, Value* args) {
 static Value native_sha256(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return NIL_VAL;
     
-    const char *str = AS_CSTRING(args[0]);
+    ObjString* s = AS_STRING(args[0]);
     unsigned char digest[32];
     SHA256_CTX ctx;
     sha256_init(&ctx);
-    sha256_update(&ctx, (const unsigned char*)str, strlen(str));
+    sha256_update(&ctx, (const unsigned char*)s->chars, (size_t)s->length);
     sha256_final(&ctx, digest);
 
     char buffer[65];
     for(int i = 0; i < 32; i++) {
-        sprintf(&buffer[i*2], "%02x", digest[i]);
+        snprintf(&buffer[i*2], 3, "%02x", digest[i]);
     }
     buffer[64] = '\0';
     
