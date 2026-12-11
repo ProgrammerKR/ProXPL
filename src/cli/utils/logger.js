@@ -9,7 +9,7 @@ export const logger = {
     if (detail) console.error(chalk.gray(detail));
   },
   debug: (msg) => {
-    if (process.env.DEBUG || process.argv.includes('--debug')) {
+    if (process.env.DEBUG || process.argv.includes('--debug') || process.argv.includes('-d')) {
       console.log(chalk.magenta('DEBUG: ') + msg);
     }
   },
