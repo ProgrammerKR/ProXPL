@@ -12,7 +12,12 @@ import { fileURLToPath } from 'url';
 import { loadConfig, mergeOptions } from './utils/config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const packageJson = fs.readJsonSync(path.join(__dirname, 'package.json'));
+let packageJson = { version: '1.0.0' };
+try {
+    packageJson = fs.readJsonSync(path.join(__dirname, 'package.json'));
+} catch {
+    // Fallback version if package.json cannot be read
+}
 const config = await loadConfig();
 
 const program = new Command();
@@ -41,6 +46,7 @@ program
     .description('Compile a .prox script to bytecode')
     .argument('<file>', 'Path to the .prox script')
     .option('-o, --output <output>', 'Specified output file')
+    .option('-t, --target <target>', 'Build target (e.g. wasm)')
     .action((file, options) => {
         const merged = mergeOptions(options, config);
         buildCommand(file, merged);
@@ -61,8 +67,16 @@ program.on('command:*', () => {
 });
 
 // Default behavior: run repl if no args, or run file if first arg is a file
+const subcommands = new Set(['run', 'r', 'build', 'b', 'repl', 'help']);
 if (process.argv.length === 2) {
     replCommand();
+} else if (
+    process.argv.length >= 3 &&
+    !process.argv[2].startsWith('-') &&
+    !subcommands.has(process.argv[2]) &&
+    (process.argv[2].endsWith('.prox') || fs.pathExistsSync(path.resolve(process.argv[2])))
+) {
+    runCommand(process.argv[2], config);
 } else {
     program.parse(process.argv);
 }
