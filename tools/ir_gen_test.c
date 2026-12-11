@@ -28,9 +28,17 @@ void test_ir(const char* source) {
     int tokenCount = 0;
 
     for (;;) {
+        if (tokenCount >= 4096) {
+            printf("Token limit exceeded\n");
+            return;
+        }
         Token token = scanToken(&scanner);
         tokens[tokenCount++] = token;
-        if (token.type == TOKEN_EOF || token.type == TOKEN_ERROR) break;
+        if (token.type == TOKEN_ERROR) {
+            printf("Scan error\n");
+            return;
+        }
+        if (token.type == TOKEN_EOF) break;
     }
 
     Parser parser;
@@ -43,6 +51,11 @@ void test_ir(const char* source) {
     }
 
     IRModule* ir = generateSSA_IR(statements);
+    if (!ir) {
+        printf("IR generation failed\n");
+        freeStmtList(statements);
+        return;
+    }
     
     // Run optimizations
     for (int i = 0; i < ir->funcCount; i++) {
@@ -58,7 +71,7 @@ void test_ir(const char* source) {
     freeStmtList(statements);
 }
 
-int main() {
+int main(void) {
     initVM(&vm); // Initialize VM for string interning and GC
 
     const char* code = 
