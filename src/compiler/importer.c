@@ -28,23 +28,27 @@ void initImporter(Importer *importer) {
 }
 
 bool addSearchPath(Importer *importer, const char *path) {
-    char** newPaths = (char**)realloc(importer->searchPaths, sizeof(char*) * (importer->pathCount + 1));
-    if (!newPaths) return false;
-    importer->searchPaths = newPaths;
-    
-    // Duplicate string
+    if (!importer || !path) return false;
     size_t len = strlen(path);
     char* pathCopy = (char*)malloc(len + 1);
     if (!pathCopy) return false;
-    strcpy(pathCopy, path);
-    
+    memcpy(pathCopy, path, len + 1);
+
+    char** newPaths = (char**)realloc(importer->searchPaths, sizeof(char*) * (size_t)(importer->pathCount + 1));
+    if (!newPaths) {
+        free(pathCopy);
+        return false;
+    }
+    importer->searchPaths = newPaths;
     importer->searchPaths[importer->pathCount++] = pathCopy;
     return true;
 }
 
 bool loadModule(Importer *importer, const char *moduleName, void** result) {
+    if (!importer || !moduleName || !result) return false;
+
     // 1. Strings must be interned for table lookups
-    ObjString* nameObj = copyString(moduleName, strlen(moduleName));
+    ObjString* nameObj = copyString(moduleName, (int)strlen(moduleName));
     push(&vm, OBJ_VAL(nameObj)); // GC Protection
 
     // 2. Check Cache
@@ -58,33 +62,47 @@ bool loadModule(Importer *importer, const char *moduleName, void** result) {
     }
 
     // 3. Check for .prox file in search paths
-    char pathBuf[512];
-    char relPath[256];
-    strncpy(relPath, moduleName, 255);
-    relPath[255] = '\0';
-    for (int i = 0; relPath[i]; i++) {
+    size_t modLen = strlen(moduleName);
+    char* relPath = (char*)malloc(modLen + 6); // ".prox" + NUL
+    if (!relPath) {
+        pop(&vm);
+        return false;
+    }
+    memcpy(relPath, moduleName, modLen);
+    for (size_t i = 0; i < modLen; i++) {
         if (relPath[i] == '.') relPath[i] = '/';
     }
-    strcat(relPath, ".prox");
+    memcpy(relPath + modLen, ".prox", 6);
 
     for (int i = 0; i < importer->pathCount; i++) {
-        snprintf(pathBuf, sizeof(pathBuf), "%s/%s", importer->searchPaths[i], relPath);
+        const char* base = importer->searchPaths[i];
+        size_t need = strlen(base) + 1 + modLen + 6;
+        char* pathBuf = (char*)malloc(need);
+        if (!pathBuf) continue;
+        snprintf(pathBuf, need, "%s/%s", base, relPath);
         FILE* file = fopen(pathBuf, "r");
         if (file) {
             fclose(file);
-            ObjString* pathStr = copyString(pathBuf, strlen(pathBuf));
+            ObjString* pathStr = copyString(pathBuf, (int)strlen(pathBuf));
+            push(&vm, OBJ_VAL(pathStr));
             tableSet(&importer->modules, nameObj, OBJ_VAL(pathStr));
+            pop(&vm); // pathStr
             *result = pathStr;
+            free(pathBuf);
+            free(relPath);
             pop(&vm); // nameObj
             return true;
         }
+        free(pathBuf);
     }
+    free(relPath);
 
     // 4. Module not in cache or disk - try to create it as a native module
-    // Create an empty module for native modules registered at startup
     ObjModule* mod = newModule(nameObj);
     if (mod != NULL) {
+        push(&vm, OBJ_VAL(mod));
         tableSet(&importer->modules, nameObj, OBJ_VAL(mod));
+        pop(&vm); // mod
         *result = mod;
         pop(&vm); // nameObj
         return true;
@@ -95,9 +113,12 @@ bool loadModule(Importer *importer, const char *moduleName, void** result) {
 }
 
 void freeImporter(Importer *importer) {
+    if (!importer) return;
     for (int i = 0; i < importer->pathCount; i++) {
         free(importer->searchPaths[i]);
     }
     free(importer->searchPaths);
+    importer->searchPaths = NULL;
+    importer->pathCount = 0;
     freeTable(&importer->modules);
 }
