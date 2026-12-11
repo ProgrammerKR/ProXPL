@@ -8,7 +8,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
+#include "../include/vm.h"
 #include "../src/prm/prm.h"
+
+void registerStdLib(VM* pVM);
 
 void print_help() {
     printf("ProX Resource Manager (v0.5.0)\n");
@@ -59,12 +62,16 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    initVM(&vm);
+    registerStdLib(&vm);
+
     const char* cmd = argv[1];
+    int exitCode = 0;
 
     // --- Core ---
     if (strcmp(cmd, "init") == 0) {
-        if (argc < 3) { printf("Error: Missing project name.\nUsage: prm init <name>\n"); return 1; }
-        prm_init(argv[2]);
+        if (argc < 3) { printf("Error: Missing project name.\nUsage: prm init <name>\n"); exitCode = 1; }
+        else prm_init(argv[2]);
     }
     else if (strcmp(cmd, "version") == 0 || strcmp(cmd, "v") == 0 || strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0) {
         prm_version();
@@ -94,24 +101,34 @@ int main(int argc, char** argv) {
                 prm_build_web(&m, outDir);
             } else {
                 printf("Error: project.pxcf not found.\n");
-                return 1;
+                exitCode = 1;
             }
         } else {
             Manifest m;
             BuildOptions opts = {0};
+            for (int i = 2; i < argc; i++) {
+                if (strcmp(argv[i], "--release") == 0) opts.releaseMode = true;
+                else if (strcmp(argv[i], "--debug") == 0) opts.debugMode = true;
+                else if (strcmp(argv[i], "--profile") == 0) opts.profileMode = true;
+                else if (strcmp(argv[i], "--trace") == 0) opts.traceMode = true;
+                else if (strcmp(argv[i], "--sanitize") == 0) opts.sanitizeMode = true;
+            }
             if (prm_load_manifest(&m)) prm_build(&m, opts);
-            else return 1;
+            else {
+                printf("Error: project.pxcf not found.\n");
+                exitCode = 1;
+            }
         }
     }
     else if (strcmp(cmd, "run") == 0) {
         Manifest m;
         if (prm_load_manifest(&m)) prm_run(&m);
-        else return 1;
+        else { printf("Error: project.pxcf not found.\n"); exitCode = 1; }
     }
     else if (strcmp(cmd, "test") == 0 || strcmp(cmd, "t") == 0) {
         Manifest m;
         if (prm_load_manifest(&m)) prm_test(&m);
-        else return 1;
+        else { printf("Error: project.pxcf not found.\n"); exitCode = 1; }
     }
     else if (strcmp(cmd, "clean") == 0) {
         prm_clean();
@@ -119,11 +136,11 @@ int main(int argc, char** argv) {
     else if (strcmp(cmd, "watch") == 0) {
         Manifest m;
         if (prm_load_manifest(&m)) prm_watch(&m);
-        else return 1;
+        else { printf("Error: project.pxcf not found.\n"); exitCode = 1; }
     }
     else if (strcmp(cmd, "create") == 0 || strcmp(cmd, "new") == 0) {
-        if (argc < 4) { printf("Usage: prm create <template> <name>\n"); return 1; }
-        prm_create(argv[2], argv[3]);
+        if (argc < 4) { printf("Usage: prm create <template> <name>\n"); exitCode = 1; }
+        else prm_create(argv[2], argv[3]);
     }
 
     // --- Dependencies ---
@@ -131,8 +148,8 @@ int main(int argc, char** argv) {
         prm_install(argc > 2 ? argv[2] : NULL);
     }
     else if (strcmp(cmd, "remove") == 0 || strcmp(cmd, "rm") == 0) {
-        if (argc < 3) { printf("Usage: prm remove <package>\n"); return 1; }
-        prm_remove(argv[2]);
+        if (argc < 3) { printf("Usage: prm remove <package>\n"); exitCode = 1; }
+        else prm_remove(argv[2]);
     }
     else if (strcmp(cmd, "update") == 0 || strcmp(cmd, "up") == 0) {
         prm_update(argc > 2 ? argv[2] : NULL);
@@ -158,12 +175,12 @@ int main(int argc, char** argv) {
         prm_logout();
     }
     else if (strcmp(cmd, "search") == 0) {
-        if (argc < 3) { printf("Usage: prm search <query>\n"); return 1; }
-        prm_search(argv[2]);
+        if (argc < 3) { printf("Usage: prm search <query>\n"); exitCode = 1; }
+        else prm_search(argv[2]);
     }
     else if (strcmp(cmd, "info") == 0) {
-        if (argc < 3) { printf("Usage: prm info <package>\n"); return 1; }
-        prm_info(argv[2]);
+        if (argc < 3) { printf("Usage: prm info <package>\n"); exitCode = 1; }
+        else prm_info(argv[2]);
     }
 
     // --- Misc ---
@@ -180,18 +197,19 @@ int main(int argc, char** argv) {
         prm_doc();
     }
     else if (strcmp(cmd, "exec") == 0) {
-        if (argc < 3) { printf("Usage: prm exec <cmd>\n"); return 1; }
-        prm_exec(argv[2]);
+        if (argc < 3) { printf("Usage: prm exec <cmd>\n"); exitCode = 1; }
+        else prm_exec(argv[2]);
     }
     else if (strcmp(cmd, "why") == 0) {
-        if (argc < 3) { printf("Usage: prm why <package>\n"); return 1; }
-        prm_why(argv[2]);
+        if (argc < 3) { printf("Usage: prm why <package>\n"); exitCode = 1; }
+        else prm_why(argv[2]);
     }
     else {
         printf("Unknown command: %s\n", cmd);
         print_help();
-        return 1;
+        exitCode = 1;
     }
 
-    return 0;
+    freeVM(&vm);
+    return exitCode;
 }
