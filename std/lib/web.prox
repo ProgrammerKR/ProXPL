@@ -18,7 +18,14 @@ class DOM {
     }
 
     static func createElement(tag: string) {
-        return `<${tag}></${tag}>`;
+        let allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+        let safeTag = "";
+        for (let i = 0; i < len(tag); i = i + 1) {
+            let ch = substr(tag, i, 1);
+            if (contains(allowed, ch)) safeTag = safeTag + ch;
+        }
+        if (len(safeTag) == 0) safeTag = "div";
+        return `<${safeTag}></${safeTag}>`;
     }
 }
 
@@ -33,14 +40,30 @@ class Event {
 }
 
 class HTTP {
+    static func _escapeJson(s: string) {
+        let out = "";
+        for (let i = 0; i < len(s); i = i + 1) {
+            let ch = substr(s, i, 1);
+            if (ch == "\\") out = out + "\\\\";
+            else if (ch == "\"") out = out + "\\\"";
+            else if (ch == "\n") out = out + "\\n";
+            else if (ch == "\r") out = out + "\\r";
+            else if (ch == "\t") out = out + "\\t";
+            else out = out + ch;
+        }
+        return out;
+    }
+
     static func fetch(url: string) {
+        let safeUrl = HTTP._escapeJson(url);
         print(`[HTTP] Fetching ${url}`);
-        return `{"status": 200, "url": "${url}"}`;
+        return `{"status": 200, "url": "${safeUrl}"}`;
     }
 
     static func post(url: string, body: string) {
+        let safeUrl = HTTP._escapeJson(url);
         print(`[HTTP] POST ${url} with body: ${body}`);
-        return `{"status": 201, "url": "${url}"}`;
+        return `{"status": 201, "url": "${safeUrl}"}`;
     }
 }
 
