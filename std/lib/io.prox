@@ -2,23 +2,23 @@ use std.native.io;
 
 class IO {
     static func print(msg) {
-        print_raw(to_string(msg));
+        io.print_raw(to_string(msg));
     }
 
     static func println(msg) {
-        print_raw(to_string(msg) + "\n");
+        io.print_raw(to_string(msg) + "\n");
     }
 
     static func error(msg) {
-        eprint_raw(to_string(msg) + "\n");
+        io.eprint_raw(to_string(msg) + "\n");
     }
 
     static func readLine() {
-        return input_raw();
+        return io.input_raw();
     }
 
     static func flush() {
-        flush_raw();
+        io.flush_raw();
     }
 
     // Colors
@@ -32,6 +32,6 @@ class IO {
     static const COLOR_WHITE = 37;
 
     static func setColor(code) {
-        set_color_raw(code);
+        io.set_color_raw(code);
     }
 }
