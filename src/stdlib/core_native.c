@@ -66,11 +66,28 @@ static Value core_typeOf(int argCount, Value* args) {
         typeStr = "number";
     } else if (IS_OBJ(v)) {
         switch (OBJ_TYPE(v)) {
-            case OBJ_STRING: typeStr = "string"; break;
-            case OBJ_FUNCTION: typeStr = "function"; break;
-            case OBJ_NATIVE: typeStr = "native"; break;
-            case OBJ_MODULE: typeStr = "module"; break;
-            default: typeStr = "object"; break;
+            case OBJ_STRING:       typeStr = "string"; break;
+            case OBJ_CLOSURE:
+            case OBJ_FUNCTION:     typeStr = "function"; break;
+            case OBJ_NATIVE:       typeStr = "native"; break;
+            case OBJ_MODULE:       typeStr = "module"; break;
+            case OBJ_LIST:         typeStr = "list"; break;
+            case OBJ_DICTIONARY:   typeStr = "dictionary"; break;
+            case OBJ_TENSOR:       typeStr = "tensor"; break;
+            case OBJ_CLASS:        typeStr = "class"; break;
+            case OBJ_INSTANCE: {
+                ObjInstance* inst = AS_INSTANCE(v);
+                if (inst->klass && inst->klass->name) {
+                    return OBJ_VAL(copyString(inst->klass->name->chars, inst->klass->name->length));
+                }
+                typeStr = "instance";
+                break;
+            }
+            case OBJ_BOUND_METHOD: typeStr = "method"; break;
+            case OBJ_FOREIGN:      typeStr = "foreign"; break;
+            case OBJ_TASK:         typeStr = "task"; break;
+            case OBJ_CHANNEL:      typeStr = "channel"; break;
+            default:               typeStr = "object"; break;
         }
     }
     
