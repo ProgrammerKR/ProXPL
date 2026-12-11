@@ -19,10 +19,17 @@ export async function buildCommand(file, options) {
     logger.info(`Compiling ${path.basename(file)}...`);
 
     try {
-        // Current C implementation has a stub for build
-        await runProXPL(['build', filePath]);
+        const args = ['build', filePath];
+        if (options && options.target) {
+            args.push('--target', options.target);
+        }
+        if (options && options.output) {
+            args.push('-o', path.resolve(options.output));
+        }
+        await runProXPL(args);
         logger.success('Build successful.');
     } catch (err) {
+        logger.error('Build failed.', err.message);
         process.exit(1);
     }
 }
