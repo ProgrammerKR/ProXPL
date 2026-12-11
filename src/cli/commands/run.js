@@ -35,7 +35,7 @@ export async function runCommand(file, options) {
                 await runProXPL(['run', filePath]);
                 logger.success('Execution finished.');
             } catch (err) {
-                // Error already logged by runner stdio:inherit
+                logger.error('Execution failed.', err.message);
             } finally {
                 isRunning = false;
                 logger.dim('\nWaiting for changes...');
@@ -43,11 +43,16 @@ export async function runCommand(file, options) {
         };
 
         watcher.on('change', execute);
+        process.on('SIGINT', async () => {
+            await watcher.close();
+            process.exit(0);
+        });
         execute(); // Initial run
     } else {
         try {
             await runProXPL(['run', filePath]);
         } catch (err) {
+            logger.error('Execution failed.', err.message);
             process.exit(1);
         }
     }
