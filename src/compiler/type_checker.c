@@ -990,10 +990,10 @@ void initTypeChecker(TypeChecker *checker) {
     defineSymbol(checker, "clock", clockType);
     freeTypeInfoMembers(clockType);
 
-    // len(str) -> Int
+    // len(str) -> Number (Float in VM)
     TypeInfo lenType = createType(TYPE_FUNCTION);
     lenType.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
-    if (lenType.returnType) *lenType.returnType = createType(TYPE_INT);
+    if (lenType.returnType) *lenType.returnType = createType(TYPE_FLOAT);
     defineSymbol(checker, "len", lenType);
     freeTypeInfoMembers(lenType);
 }
