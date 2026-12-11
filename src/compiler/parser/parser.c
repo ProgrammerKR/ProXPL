@@ -376,6 +376,57 @@ StmtList *parse(Parser *parser) {
 
 // === Declarations ===
 
+static bool isIdentLikeKeyword(PxTokenType type) {
+  switch (type) {
+    case TOKEN_CLASS:
+    case TOKEN_THIS:
+    case TOKEN_SUPER:
+    case TOKEN_TRUE:
+    case TOKEN_FALSE:
+    case TOKEN_NULL:
+    case TOKEN_OR:
+    case TOKEN_AND:
+    case TOKEN_LET:
+    case TOKEN_VAR:
+    case TOKEN_CONST:
+    case TOKEN_IF:
+    case TOKEN_ELSE:
+    case TOKEN_WHILE:
+    case TOKEN_FOR:
+    case TOKEN_BREAK:
+    case TOKEN_CONTINUE:
+    case TOKEN_RETURN:
+    case TOKEN_FUNC:
+    case TOKEN_PRINT:
+    case TOKEN_USE:
+    case TOKEN_FROM:
+    case TOKEN_AS:
+    case TOKEN_IN:
+    case TOKEN_IS:
+    case TOKEN_NEW:
+    case TOKEN_VOID:
+    case TOKEN_TYPE_KW:
+    case TOKEN_TYPEOF:
+    case TOKEN_ASYNC:
+    case TOKEN_AWAIT:
+    case TOKEN_TRY:
+    case TOKEN_CATCH:
+    case TOKEN_FINALLY:
+    case TOKEN_THROW:
+    case TOKEN_SWITCH:
+    case TOKEN_CASE:
+    case TOKEN_DEFAULT:
+    case TOKEN_EXTENDS:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool isUiSoftIdent(Parser *p, PxTokenType type) {
+  return !p->uiEnabled && (type == TOKEN_UI_CANVAS || type == TOKEN_UI_OPTION);
+}
+
 static Stmt *externDecl(Parser *p);
 
 static Stmt *declaration(Parser *p) {
@@ -515,7 +566,7 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
       appendString(params, paramName);
       free(paramName);
       if (match(p, 1, TOKEN_COLON)) {
-        if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID)) {
+        if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
           advance(p);
           if (match(p, 1, TOKEN_LESS)) {
             while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
@@ -532,7 +583,7 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
   }
 
   if (match(p, 1, TOKEN_COLON)) {
-    if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID)) {
+    if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
       advance(p);
       if (match(p, 1, TOKEN_LESS)) {
         while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
@@ -553,8 +604,13 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
 }
 
 static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel access, bool isStatic, bool isAbstract, Expr *contextCondition) {
-  (void)kind;
-  Token nameToken = consume(p, TOKEN_IDENTIFIER, "Expect function name.");
+  Token nameToken;
+  if (kind && strcmp(kind, "method") == 0 &&
+      (check(p, TOKEN_IDENTIFIER) || isIdentLikeKeyword(peek(p).type) || isUiSoftIdent(p, peek(p).type))) {
+    nameToken = advance(p);
+  } else {
+    nameToken = consume(p, TOKEN_IDENTIFIER, "Expect function name.");
+  }
   char *name = tokenToString(nameToken);
 
   StringList *genericParams = NULL;
@@ -591,7 +647,7 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
       appendString(params, paramName);
       free(paramName);
       if (match(p, 1, TOKEN_COLON)) {
-        if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID)) {
+        if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
           advance(p);
           if (match(p, 1, TOKEN_LESS)) {
             while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
@@ -605,7 +661,7 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
   consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after parameters.");
 
   if (match(p, 1, TOKEN_COLON)) {
-    if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID)) {
+    if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
       advance(p);
       if (match(p, 1, TOKEN_LESS)) {
         while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
@@ -629,7 +685,9 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
 }
 
 static Stmt *classDecl(Parser *p) {
-  Token nameToken = consume(p, TOKEN_IDENTIFIER, "Expect class name.");
+  Token nameToken = isUiSoftIdent(p, peek(p).type)
+      ? advance(p)
+      : consume(p, TOKEN_IDENTIFIER, "Expect class name.");
   char *name = tokenToString(nameToken);
 
   StringList *genericParams = NULL;
@@ -1138,7 +1196,8 @@ static Stmt *statement(Parser *p) {
     if (match(p, 1, TOKEN_UI_ACTION)) return uiActionDecl(p);
 
     // Generic UI Component (fallback for other UI tokens)
-    if (match(p, 31, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
+    if (!isUiSoftIdent(p, peek(p).type) &&
+        match(p, 31, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
               TOKEN_UI_IMAGE, TOKEN_UI_LINK, TOKEN_UI_LIST, TOKEN_UI_ITEM, TOKEN_UI_SECTION,
               TOKEN_UI_NAV, TOKEN_UI_HEADER, TOKEN_UI_FOOTER, TOKEN_UI_ICON, TOKEN_UI_FORM,
               TOKEN_UI_LABEL, TOKEN_UI_SELECT, TOKEN_UI_OPTION,
@@ -1714,25 +1773,8 @@ static Expr *call(Parser *p) {
     } else if (match(p, 1, TOKEN_DOT)) {
       // Allow keywords as property names (e.g. std.io.print)
       Token name;
-      if (check(p, TOKEN_IDENTIFIER)) {
-          name = advance(p);
-      } else if (check(p, TOKEN_CLASS) || check(p, TOKEN_THIS) ||
-                 check(p, TOKEN_SUPER) || check(p, TOKEN_TRUE) ||
-                 check(p, TOKEN_FALSE) || check(p, TOKEN_NULL) ||
-                 check(p, TOKEN_OR) || check(p, TOKEN_AND) ||
-                 check(p, TOKEN_LET) ||
-                 check(p, TOKEN_CONST) || check(p, TOKEN_IF) ||
-                 check(p, TOKEN_ELSE) || check(p, TOKEN_WHILE) ||
-                 check(p, TOKEN_FOR) || check(p, TOKEN_BREAK) ||
-                 check(p, TOKEN_CONTINUE) || check(p, TOKEN_RETURN) ||
-                 check(p, TOKEN_FUNC) || check(p, TOKEN_PRINT) ||
-                 check(p, TOKEN_USE) || check(p, TOKEN_FROM) ||
-                 check(p, TOKEN_ASYNC) || check(p, TOKEN_AWAIT) ||
-                 check(p, TOKEN_TRY) || check(p, TOKEN_CATCH) ||
-                 check(p, TOKEN_FINALLY) || check(p, TOKEN_THROW) ||
-                 check(p, TOKEN_SWITCH) || check(p, TOKEN_CASE) ||
-                 check(p, TOKEN_DEFAULT) || check(p, TOKEN_EXTENDS)) {
-          // It's a keyword, but we want to use it as an identifier here.
+      if (check(p, TOKEN_IDENTIFIER) || isIdentLikeKeyword(peek(p).type) || isUiSoftIdent(p, peek(p).type)) {
+          // It's an identifier or soft keyword usable as a member/property name.
           name = advance(p);
       } else {
           parserError(p, "Expect property name.");
@@ -2044,8 +2086,8 @@ static Expr *primary(Parser *p) {
       return createNewExpr(clazz, args, keyword.line, 0);
   }
 
-  if (match(p, 1, TOKEN_IDENTIFIER)) {
-    Token token = previous(p);
+  if (match(p, 1, TOKEN_IDENTIFIER) || isUiSoftIdent(p, peek(p).type)) {
+    Token token = isUiSoftIdent(p, peek(p).type) ? advance(p) : previous(p);
     char *name = tokenToString(token);
     Expr *expr = createVariableExpr(name, token.line, 0);
     free(name);
