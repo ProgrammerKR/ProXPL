@@ -17,12 +17,30 @@
 
 // --- Core ---
 static int isValidPrmArg(const char* arg) {
-    if (!arg) return 0;
+    if (!arg || arg[0] == '\0' || arg[0] == '-') return 0;
     while (*arg) {
-        if (strchr("&|;><`$\\\"'", *arg)) return 0;
+        unsigned char c = (unsigned char)*arg;
+        if (c < 0x20 || c == 0x7f || strchr("&|;><`$\\\"'", *arg)) return 0;
         arg++;
     }
     return 1;
+}
+
+static void url_encode(const char* src, char* dst, size_t dstCap) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t di = 0;
+    for (size_t i = 0; src && src[i] != '\0' && di + 4 < dstCap; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            dst[di++] = (char)c;
+        } else {
+            dst[di++] = '%';
+            dst[di++] = hex[(c >> 4) & 0x0F];
+            dst[di++] = hex[c & 0x0F];
+        }
+    }
+    dst[di] = '\0';
 }
 
 void prm_version() {
@@ -137,39 +155,56 @@ void prm_install(const char* packageName) {
         #endif
         
         // Determine target folder name from package name
-        // Use the part after the last slash
         const char* folderName = packageName;
         const char* lastSlash = strrchr(packageName, '/');
         if (lastSlash) {
-            folderName = lastSlash + 1; // "repo" from "user/repo" or "https://.../repo"
+            folderName = lastSlash + 1;
+        }
+        if (folderName[0] == '\0' || strcmp(folderName, ".") == 0 ||
+            strcmp(folderName, "..") == 0 || strchr(folderName, '\\') != NULL ||
+            strstr(folderName, "..") != NULL) {
+            fprintf(stderr, "Error: Invalid package folder name.\n");
+            return;
         }
 
         // Construct target path: prox_modules/<folderName>
         char targetPath[256];
-        snprintf(targetPath, sizeof(targetPath), "prox_modules/%s", folderName);
+        int tpLen = snprintf(targetPath, sizeof(targetPath), "prox_modules/%s", folderName);
+        if (tpLen < 0 || tpLen >= (int)sizeof(targetPath)) {
+            fprintf(stderr, "Error: Package path too long.\n");
+            return;
+        }
 
         // Remove .git suffix if present in targetPath
         size_t len = strlen(targetPath);
         if (len > 4 && strcmp(targetPath + len - 4, ".git") == 0) {
             targetPath[len - 4] = '\0';
         }
-        
+        if (strcmp(targetPath, "prox_modules/") == 0) {
+            fprintf(stderr, "Error: Invalid target package path.\n");
+            return;
+        }
+
         char packageUrl[512];
-        
         if (strstr(packageName, "://")) {
-             // Full URL
-             if (!isValidPrmArg(packageName)) {
-                 fprintf(stderr, "Error: Invalid characters in package URL.\n");
-                 return;
-             }
-             snprintf(packageUrl, sizeof(packageUrl), "%s", packageName);
+            if (!isValidPrmArg(packageName) || strpbrk(packageName, " \t") != NULL) {
+                fprintf(stderr, "Error: Invalid characters in package URL.\n");
+                return;
+            }
+            if (snprintf(packageUrl, sizeof(packageUrl), "%s", packageName) >= (int)sizeof(packageUrl)) {
+                fprintf(stderr, "Error: Package URL too long.\n");
+                return;
+            }
         } else {
-             // "User/Repo" format -> GitHub
-             if (!isValidPrmArg(packageName)) {
-                 fprintf(stderr, "Error: Invalid characters in package name.\n");
-                 return;
-             }
-             snprintf(packageUrl, sizeof(packageUrl), "https://github.com/%s.git", packageName);
+            if (!isValidPrmArg(packageName) || strstr(packageName, "..") != NULL ||
+                strpbrk(packageName, " \t") != NULL) {
+                fprintf(stderr, "Error: Invalid characters in package name.\n");
+                return;
+            }
+            if (snprintf(packageUrl, sizeof(packageUrl), "https://github.com/%s.git", packageName) >= (int)sizeof(packageUrl)) {
+                fprintf(stderr, "Error: Package URL too long.\n");
+                return;
+            }
         }
         
         printf("Running: git clone %s %s\n", packageUrl, targetPath);
@@ -197,10 +232,12 @@ void prm_install(const char* packageName) {
             snprintf(pxcfPath, sizeof(pxcfPath), "%s/project.pxcf", targetPath);
             
             char* pxcfContent = readFile(pxcfPath);
-            bool isFallback = false;
             if (!pxcfContent) {
                 pxcfContent = strdup(packageUrl);
-                isFallback = true;
+            }
+            if (!pxcfContent) {
+                fprintf(stderr, "Error: Out of memory computing checksum.\n");
+                return;
             }
             
             SHA256_CTX ctx;
@@ -217,22 +254,26 @@ void prm_install(const char* packageName) {
             
             printf("[Security] Package SHA-256 checksum: %s\n", hashHex);
             
-            // Check against project-lock.pxcf
+            // Check against project-lock.pxcf using exact "pkg": "hash" key matching
             char* lockContent = readFile("project-lock.pxcf");
             if (lockContent) {
-                if (strstr(lockContent, hashHex)) {
+                char expectedEntry[512];
+                char keyPrefix[320];
+                snprintf(expectedEntry, sizeof(expectedEntry), "\"%s\": \"%s\"", packageName, hashHex);
+                snprintf(keyPrefix, sizeof(keyPrefix), "\"%s\": \"", packageName);
+                if (strstr(lockContent, expectedEntry)) {
                     printf("[Security] Integrity verified. Checksum matches lockfile.\n");
-                } else if (strstr(lockContent, packageName)) {
+                } else if (strstr(lockContent, keyPrefix)) {
                     fprintf(stderr, "[Security] FATAL: Checksum mismatch for %s!\n", packageName);
                     fprintf(stderr, "Expected a different hash. Possible tampering detected.\n");
                     free(lockContent);
-                    if (isFallback) free(pxcfContent); else free(pxcfContent);
-                    exit(1);
+                    free(pxcfContent);
+                    return;
                 } else {
                     printf("[Security] New package. Saving checksum to lockfile...\n");
                     FILE* lock = fopen("project-lock.pxcf", "a");
                     if (lock) {
-                        fprintf(lock, "    \"%s\": \"%s\"\n", packageName, hashHex);
+                        fprintf(lock, "\"%s\": \"%s\"\n", packageName, hashHex);
                         fclose(lock);
                     }
                 }
@@ -241,7 +282,7 @@ void prm_install(const char* packageName) {
                 printf("[Security] Warning: No project-lock.pxcf found.\n");
             }
             
-            if (isFallback) free(pxcfContent); else free(pxcfContent);
+            free(pxcfContent);
             
         } else {
             printf("Failed to install package. Ensure git is installed and the package/URL exists.\n");
@@ -288,10 +329,18 @@ void prm_audit() {
 #define CONFIG_FILE ".prmconfig"
 
 static void save_token(const char* token) {
+    if (!token || token[0] == '\0' || strpbrk(token, " \t\r\n") != NULL) {
+        fprintf(stderr, "Error: Invalid API token format.\n");
+        return;
+    }
+    fprintf(stderr, "[Security] Warning: Storing token in plaintext '%s'.\n", CONFIG_FILE);
     FILE* f = fopen(CONFIG_FILE, "w");
     if (f) {
         fprintf(f, "token: %s\n", token);
         fclose(f);
+#ifndef _WIN32
+        chmod(CONFIG_FILE, 0600);
+#endif
     }
 }
 
@@ -367,9 +416,12 @@ void prm_login() {
     char token[128];
     printf("Logging in to %s\n", REGISTRY_URL);
     printf("Please enter your API token (from your dashboard): ");
-    if (scanf("%127s", token) == 1) {
-        save_token(token);
-        printf("Logged in successfully.\n");
+    if (fgets(token, sizeof(token), stdin) != NULL) {
+        token[strcspn(token, "\r\n")] = '\0';
+        if (token[0] != '\0') {
+            save_token(token);
+            printf("Logged in successfully.\n");
+        }
     }
 }
 
@@ -379,11 +431,13 @@ void prm_logout() {
 }
 
 void prm_search(const char* query) {
-    if (!query) return;
+    if (!query || query[0] == '\0' || query[0] == '-') return;
     printf("Searching %s for '%s'...\n", REGISTRY_URL, query);
     
+    char encoded[512];
+    url_encode(query, encoded, sizeof(encoded));
     char url[1024];
-    snprintf(url, sizeof(url), "%s/api/registry/search?q=%s", REGISTRY_URL, query);
+    snprintf(url, sizeof(url), "%s/api/registry/search?q=%s", REGISTRY_URL, encoded);
     
     int ret = -1;
     #ifdef _WIN32
@@ -404,11 +458,16 @@ void prm_search(const char* query) {
 }
 
 void prm_info(const char* packageName) {
-    if (!packageName) return;
+    if (!packageName || packageName[0] == '\0' || packageName[0] == '-' ||
+        strstr(packageName, "..") != NULL) {
+        return;
+    }
     printf("Package Info: %s\n", packageName);
     
+    char encoded[512];
+    url_encode(packageName, encoded, sizeof(encoded));
     char url[1024];
-    snprintf(url, sizeof(url), "%s/api/registry/package/%s", REGISTRY_URL, packageName);
+    snprintf(url, sizeof(url), "%s/api/registry/package/%s", REGISTRY_URL, encoded);
     
     int ret = -1;
     #ifdef _WIN32
