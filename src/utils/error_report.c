@@ -21,8 +21,13 @@ static int levenshteinDistance(const char* s1, const char* s2) {
     if (len1 == 0) return len2;
     if (len2 == 0) return len1;
 
-    int* v0 = (int*)malloc((len2 + 1) * sizeof(int));
-    int* v1 = (int*)malloc((len2 + 1) * sizeof(int));
+    int* v0 = (int*)malloc((size_t)(len2 + 1) * sizeof(int));
+    int* v1 = (int*)malloc((size_t)(len2 + 1) * sizeof(int));
+    if (!v0 || !v1) {
+        free(v0);
+        free(v1);
+        return len1 > len2 ? len1 : len2;
+    }
 
     for (int i = 0; i <= len2; i++) v0[i] = i;
 
