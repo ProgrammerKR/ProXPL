@@ -18,6 +18,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <inttypes.h>
+#include <limits.h>
+#include "../../include/vm.h"
 
 /* --- Chunk and constant table helpers --- */
 
@@ -124,8 +126,10 @@ uint64_t read_uleb128_from(const uint8_t *buf, size_t buf_len, size_t *out_read)
     size_t i = 0;
     while (i < buf_len) {
         uint8_t byte = buf[i++];
-        result |= (uint64_t)(byte & 0x7F) << shift;
-        if (!(byte & 0x80)) {
+        if (shift < 64) {
+            result |= (uint64_t)(byte & 0x7F) << shift;
+        }
+        if (!(byte & 0x80) || shift >= 63) {
             if (out_read) *out_read = i;
             return result;
         }
@@ -136,22 +140,26 @@ uint64_t read_uleb128_from(const uint8_t *buf, size_t buf_len, size_t *out_read)
 }
 
 int64_t read_sleb128_from(const uint8_t *buf, size_t buf_len, size_t *out_read) {
-    int64_t result = 0;
+    uint64_t result = 0;
     unsigned shift = 0;
     size_t i = 0;
     uint8_t byte = 0;
     do {
         if (i >= buf_len) break;
         byte = buf[i++];
-        result |= ((int64_t)(byte & 0x7F)) << shift;
+        if (shift < 64) {
+            result |= ((uint64_t)(byte & 0x7F)) << shift;
+        }
         shift += 7;
-    } while (byte & 0x80);
+    } while ((byte & 0x80) && shift < 64);
     /* sign extend if needed */
     if ((shift < 64) && (byte & 0x40)) {
-        result |= -((int64_t)1 << shift);
+        result |= (~0ULL << shift);
     }
     if (out_read) *out_read = i;
-    return result;
+    int64_t out = 0;
+    memcpy(&out, &result, sizeof(out));
+    return out;
 }
 
 /* --- Simple chunk file format serializer/deserializer --- */
@@ -252,6 +260,7 @@ int dumpPXBC(const char *path, const Chunk *chunk) {
 }
 
 int loadPXBC(const char *path, Chunk *out) {
+    if (!path || !out) return -1;
     FILE *f = fopen(path,"rb");
     if (!f) return -1;
     
@@ -260,7 +269,7 @@ int loadPXBC(const char *path, Chunk *out) {
     
     uint8_t verbuf[2];
     if (fread(verbuf,1,2,f) != 2) { fclose(f); return -1; }
-    header.version = verbuf[0] | (verbuf[1]<<8);
+    header.version = (uint16_t)(verbuf[0] | (verbuf[1]<<8));
     
     if (fread(&header.endianness,1,1,f) != 1) { fclose(f); return -1; }
     if (fread(&header.reserved,1,1,f) != 1) { fclose(f); return -1; }
@@ -268,24 +277,31 @@ int loadPXBC(const char *path, Chunk *out) {
     if (header.magic != 0x50584243) { fclose(f); return -1; } // "PXBC"
     
     uint32_t code_len = read_u32_le(f);
+    if (code_len > (uint32_t)INT_MAX) { fclose(f); return -1; }
+
+    extern VM vm;
+    size_t savedNextGC = vm.nextGC;
+    vm.nextGC = (size_t)-1;
+
     chunk_init(out);
     if (code_len) {
         out->code = ALLOCATE(uint8_t, code_len);
-        if (!out->code) { fclose(f); return -1; }
-        if (fread(out->code,1,code_len,f) != code_len) { fclose(f); return -1; }
-        out->count = code_len;
-        out->capacity = code_len;
+        out->lines = ALLOCATE(int, code_len);
+        if (!out->code || !out->lines) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
+        memset(out->lines, 0, sizeof(int) * code_len);
+        if (fread(out->code,1,code_len,f) != code_len) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
+        out->count = (int)code_len;
+        out->capacity = (int)code_len;
     }
     /* read constants_count (uleb128) */
-    /* read bytes progressively */
     uint8_t buf[1];
     uint64_t count = 0;
-    /* read uleb128 from file stream manually */
     {
         uint64_t result = 0;
         unsigned shift = 0;
         while (1) {
-            if (fread(buf,1,1,f) != 1) { fclose(f); return -1; }
+            if (shift >= 64) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
+            if (fread(buf,1,1,f) != 1) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
             uint8_t byte = buf[0];
             result |= (uint64_t)(byte & 0x7F) << shift;
             if (!(byte & 0x80)) break;
@@ -297,39 +313,42 @@ int loadPXBC(const char *path, Chunk *out) {
     initValueArray(&out->constants);
     for (uint64_t i = 0; i < count; ++i) {
         uint8_t type;
-        if (fread(&type,1,1,f) != 1) { fclose(f); return -1; }
+        if (fread(&type,1,1,f) != 1) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
         Value v = NIL_VAL;
         if (type == 3) { // VAL_NUMBER
             uint8_t b[8];
-            if (fread(b,1,8,f) != 8) { fclose(f); return -1; }
+            if (fread(b,1,8,f) != 8) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
             uint64_t u = 0;
             for (int k=0; k<8; k++) u |= ((uint64_t)b[k] << (8*k));
             union { uint64_t u; double d; } uu; uu.u = u;
             v = NUMBER_VAL(uu.d);
         } else if (type == 4) { // VAL_STRING
-            /* read uleb128 length */
             uint64_t len = 0;
             unsigned shift = 0;
             while (1) {
-                if (fread(buf,1,1,f) != 1) { fclose(f); return -1; }
+                if (shift >= 64) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
+                if (fread(buf,1,1,f) != 1) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
                 uint8_t byte = buf[0];
                 len |= (uint64_t)(byte & 0x7F) << shift;
                 if (!(byte & 0x80)) break;
                 shift += 7;
             }
+            if (len > (uint64_t)INT_MAX - 1) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
             char *chars = ALLOCATE(char, (size_t)len + 1);
+            if (!chars) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
             if (len) {
-                if (fread(chars,1,len,f) != len) { FREE_ARRAY(char, chars, (size_t)len + 1); fclose(f); return -1; }
+                if (fread(chars,1,(size_t)len,f) != (size_t)len) { FREE_ARRAY(char, chars, (size_t)len + 1); freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
             }
             chars[len] = '\0';
             v = OBJ_VAL(takeString(chars, (int)len));
         } else if (type == 2) { // VAL_BOOL
             uint8_t b;
-            if (fread(&b,1,1,f) != 1) { fclose(f); return -1; }
+            if (fread(&b,1,1,f) != 1) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
             v = BOOL_VAL(b ? 1 : 0);
         }
         writeValueArray(&out->constants, v);
     }
+    vm.nextGC = savedNextGC;
     fclose(f);
     return 0;
 }
@@ -388,7 +407,7 @@ int example_create_hello_blob(uint8_t **out_buf, size_t *out_len) {
     /* header (12 bytes) + code + encoded constants */
     /* calculate constants uleb128 size */
     uint8_t header[12];
-    memcpy(header, "PROX",4);
+    header[0] = 0x43; header[1] = 0x42; header[2] = 0x58; header[3] = 0x50; /* 0x50584243 LE ("PXBC") */
     header[4] = 1; header[5] = 0; /* version */
     header[6] = 1; header[7] = 0;
     uint32_t code_len = (uint32_t)c.count;
@@ -396,8 +415,12 @@ int example_create_hello_blob(uint8_t **out_buf, size_t *out_len) {
     header[9] = (code_len>>8)&0xFF;
     header[10] = (code_len>>16)&0xFF;
     header[11] = (code_len>>24)&0xFF;
-    size_t estimated = 12 + c.count + 16 + 64;
+    size_t estimated = 12 + (size_t)c.count + 16 + 128;
     uint8_t *buf = malloc(estimated);
+    if (!buf) {
+        chunk_free(&c);
+        return -1;
+    }
     size_t pos = 0;
     memcpy(buf + pos, header, 12); pos += 12;
     if (c.count) { memcpy(buf + pos, c.code, c.count); pos += c.count; }
