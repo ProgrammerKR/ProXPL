@@ -109,6 +109,7 @@ typedef struct {
     size_t start_ip;
     size_t end_ip;
     size_t handler_ip;
+    int stack_depth;
 } ExceptionHandler;
 
 typedef struct {
@@ -132,6 +133,7 @@ void writeChunk(Chunk *chunk, uint8_t byte, int line);
 int addConstant(Chunk *chunk, Value value);
 Value consttable_get(const Chunk *chunk, size_t idx);
 void addExceptionHandler(Chunk *chunk, size_t start, size_t end, size_t handler);
+void addExceptionHandlerWithDepth(Chunk *chunk, size_t start, size_t end, size_t handler, int stackDepth);
 
 typedef struct {
     uint32_t magic;
