@@ -40,12 +40,20 @@ static size_t simple_instruction(const char* name, size_t offset) {
 }
 
 static size_t byte_instruction(const char* name, const Chunk* chunk, size_t offset) {
+    if (offset + 1 >= (size_t)chunk->count) {
+        printf("%-16s <truncated>\n", name);
+        return (size_t)chunk->count;
+    }
     uint8_t slot = chunk->code[offset + 1];
     printf("%-16s %4d\n", name, slot);
     return offset + 2;
 }
 
 static size_t constant_instruction(const char* name, const Chunk* chunk, size_t offset) {
+    if (offset + 1 >= (size_t)chunk->count) {
+        printf("%-16s <truncated>\n", name);
+        return (size_t)chunk->count;
+    }
     uint8_t constant = chunk->code[offset + 1];
     printf("%-16s %4d '", name, constant);
     print_value(consttable_get(chunk, constant));
@@ -53,15 +61,34 @@ static size_t constant_instruction(const char* name, const Chunk* chunk, size_t 
     return offset + 2;
 }
 
+static size_t constant_long_instruction(const char* name, const Chunk* chunk, size_t offset) {
+    if (offset + 3 >= (size_t)chunk->count) {
+        printf("%-16s <truncated>\n", name);
+        return (size_t)chunk->count;
+    }
+    uint32_t constant = (uint32_t)chunk->code[offset + 1] |
+                        ((uint32_t)chunk->code[offset + 2] << 8) |
+                        ((uint32_t)chunk->code[offset + 3] << 16);
+    printf("%-16s %4u '", name, constant);
+    print_value(consttable_get(chunk, constant));
+    printf("'\n");
+    return offset + 4;
+}
+
 static size_t jump_instruction(const char* name, int sign, const Chunk* chunk, size_t offset) {
+    if (offset + 2 >= (size_t)chunk->count) {
+        printf("%-16s <truncated>\n", name);
+        return (size_t)chunk->count;
+    }
     uint16_t jump = (uint16_t)(chunk->code[offset + 1] << 8);
     jump |= chunk->code[offset + 2];
     printf("%-16s %4zu -> %zu\n", name, offset,
-           offset + 3 + sign * (size_t)jump);
+           offset + 3 + (sign < 0 ? -(size_t)jump : (size_t)jump));
     return offset + 3;
 }
 
 void disasm_chunk(const Chunk *chunk) {
+    if (!chunk || !chunk->code || chunk->count <= 0) return;
     printf("== Disassembly ==\n");
     for (size_t offset = 0; offset < (size_t)chunk->count;) {
         printf("%04zu ", offset);
@@ -77,6 +104,9 @@ void disasm_chunk(const Chunk *chunk) {
         switch (instruction) {
             case OP_CONSTANT:
                 offset = constant_instruction("OP_CONSTANT", chunk, offset);
+                break;
+            case OP_CONSTANT_LONG:
+                offset = constant_long_instruction("OP_CONSTANT_LONG", chunk, offset);
                 break;
             case OP_NOP:
                 offset = simple_instruction("OP_NOP", offset);
@@ -111,8 +141,32 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_GET_LOCAL:
                 offset = byte_instruction("OP_GET_LOCAL", chunk, offset);
                 break;
+            case OP_GET_LOCAL_0:
+                offset = simple_instruction("OP_GET_LOCAL_0", offset);
+                break;
+            case OP_GET_LOCAL_1:
+                offset = simple_instruction("OP_GET_LOCAL_1", offset);
+                break;
+            case OP_GET_LOCAL_2:
+                offset = simple_instruction("OP_GET_LOCAL_2", offset);
+                break;
+            case OP_GET_LOCAL_3:
+                offset = simple_instruction("OP_GET_LOCAL_3", offset);
+                break;
             case OP_SET_LOCAL:
                 offset = byte_instruction("OP_SET_LOCAL", chunk, offset);
+                break;
+            case OP_SET_LOCAL_0:
+                offset = simple_instruction("OP_SET_LOCAL_0", offset);
+                break;
+            case OP_SET_LOCAL_1:
+                offset = simple_instruction("OP_SET_LOCAL_1", offset);
+                break;
+            case OP_SET_LOCAL_2:
+                offset = simple_instruction("OP_SET_LOCAL_2", offset);
+                break;
+            case OP_SET_LOCAL_3:
+                offset = simple_instruction("OP_SET_LOCAL_3", offset);
                 break;
             case OP_GET_GLOBAL:
                 offset = constant_instruction("OP_GET_GLOBAL", chunk, offset);
@@ -162,6 +216,24 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_MODULO:
                 offset = simple_instruction("OP_MODULO", offset);
                 break;
+            case OP_BIT_AND:
+                offset = simple_instruction("OP_BIT_AND", offset);
+                break;
+            case OP_BIT_OR:
+                offset = simple_instruction("OP_BIT_OR", offset);
+                break;
+            case OP_BIT_XOR:
+                offset = simple_instruction("OP_BIT_XOR", offset);
+                break;
+            case OP_BIT_NOT:
+                offset = simple_instruction("OP_BIT_NOT", offset);
+                break;
+            case OP_LEFT_SHIFT:
+                offset = simple_instruction("OP_LEFT_SHIFT", offset);
+                break;
+            case OP_RIGHT_SHIFT:
+                offset = simple_instruction("OP_RIGHT_SHIFT", offset);
+                break;
             case OP_NOT:
                 offset = simple_instruction("OP_NOT", offset);
                 break;
@@ -184,17 +256,38 @@ void disasm_chunk(const Chunk *chunk) {
                 offset = byte_instruction("OP_CALL", chunk, offset);
                 break;
             case OP_INVOKE:
-                offset = constant_instruction("OP_INVOKE", chunk, offset);
-                // Note: Invoke also has an arg count byte
+            case OP_SUPER_INVOKE: {
+                const char* nm = (instruction == OP_INVOKE) ? "OP_INVOKE" : "OP_SUPER_INVOKE";
+                if (offset + 2 >= (size_t)chunk->count) {
+                    printf("%-16s <truncated>\n", nm);
+                    offset = (size_t)chunk->count;
+                    break;
+                }
+                offset = constant_instruction(nm, chunk, offset);
                 printf("                %d args\n", chunk->code[offset]);
                 offset++;
                 break;
+            }
             case OP_CLOSURE: {
+                if (offset + 1 >= (size_t)chunk->count) {
+                    printf("OP_CLOSURE <truncated>\n");
+                    offset = (size_t)chunk->count;
+                    break;
+                }
                 offset++;
                 uint8_t constant = chunk->code[offset++];
+                Value cval = consttable_get(chunk, constant);
                 printf("%-16s %4d ", "OP_CLOSURE", constant);
-                print_value(consttable_get(chunk, constant));
+                print_value(cval);
                 printf("\n");
+                if (IS_OBJ(cval) && IS_FUNCTION(cval)) {
+                    ObjFunction* fn = AS_FUNCTION(cval);
+                    for (int j = 0; j < fn->upvalueCount && offset + 1 < (size_t)chunk->count; j++) {
+                        int isLocal = chunk->code[offset++];
+                        int index = chunk->code[offset++];
+                        printf("%04zu    |                     %s %d\n", offset - 2, isLocal ? "local" : "upvalue", index);
+                    }
+                }
                 break;
             }
             case OP_CLOSE_UPVALUE:
@@ -215,17 +308,68 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_USE:
                 offset = constant_instruction("OP_USE", chunk, offset);
                 break;
+            case OP_TRY:
+                offset = jump_instruction("OP_TRY", 1, chunk, offset);
+                break;
+            case OP_CATCH:
+                offset = simple_instruction("OP_CATCH", offset);
+                break;
+            case OP_END_TRY:
+                offset = simple_instruction("OP_END_TRY", offset);
+                break;
+            case OP_CONTEXT:
+                offset = constant_instruction("OP_CONTEXT", chunk, offset);
+                break;
+            case OP_LAYER:
+                offset = constant_instruction("OP_LAYER", chunk, offset);
+                break;
+            case OP_ACTIVATE:
+                offset = simple_instruction("OP_ACTIVATE", offset);
+                break;
+            case OP_END_ACTIVATE:
+                offset = simple_instruction("OP_END_ACTIVATE", offset);
+                break;
             case OP_INTERFACE:
                 offset = constant_instruction("OP_INTERFACE", chunk, offset);
                 break;
+            case OP_TRAIT:
+                offset = constant_instruction("OP_TRAIT", chunk, offset);
+                break;
+            case OP_IMPLEMENT:
+                offset = simple_instruction("OP_IMPLEMENT", offset);
+                break;
+            case OP_INTENT:
+            case OP_RESOLVER: {
+                const char* nm = (instruction == OP_INTENT) ? "OP_INTENT" : "OP_RESOLVER";
+                if (offset + 5 >= (size_t)chunk->count) {
+                    printf("%-16s <truncated>\n", nm);
+                    offset = (size_t)chunk->count;
+                } else {
+                    printf("%-16s %4d\n", nm, chunk->code[offset + 1]);
+                    offset += 6;
+                }
+                break;
+            }
             case OP_MAKE_FOREIGN:
                 offset = simple_instruction("OP_MAKE_FOREIGN", offset);
                 break;
             case OP_MAT_MUL:
                 offset = simple_instruction("OP_MAT_MUL", offset);
                 break;
-            case OP_MAKE_TENSOR:
-                offset = simple_instruction("OP_MAKE_TENSOR", offset);
+            case OP_MAKE_TENSOR: {
+                if (offset + 5 >= (size_t)chunk->count) {
+                    printf("OP_MAKE_TENSOR <truncated>\n");
+                    offset = (size_t)chunk->count;
+                } else {
+                    size_t dims = chunk->code[offset + 1];
+                    printf("%-16s dims=%zu\n", "OP_MAKE_TENSOR", dims);
+                    size_t next = offset + 6 + dims * 4;
+                    offset = next <= (size_t)chunk->count ? next : (size_t)chunk->count;
+                }
+                break;
+            }
+            case OP_UNWRAP:
+                offset = simple_instruction("OP_UNWRAP", offset);
                 break;
             case OP_LESS_EQUAL:
                 offset = simple_instruction("OP_LESS_EQUAL", offset);
