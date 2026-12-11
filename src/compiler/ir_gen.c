@@ -26,6 +26,7 @@ typedef struct {
     } *symbols;
     int symbolCount;
     int symbolCapacity;
+    int symbolBase;
 
     int nextReg;
 } IRGen;
@@ -36,6 +37,20 @@ static int newReg(IRGen* gen) {
         gen->currentFunc->nextSsaVal = r + 1;
     }
     return r;
+}
+
+static bool isBlockTerminated(IRBasicBlock* block) {
+    if (!block || !block->last) return false;
+    IROpcode op = block->last->opcode;
+    return op == IR_OP_RETURN || op == IR_OP_JUMP || op == IR_OP_JUMP_IF;
+}
+
+static void popSymbolsTo(IRGen* gen, int targetCount) {
+    while (gen->symbolCount > targetCount) {
+        gen->symbolCount--;
+        free(gen->symbols[gen->symbolCount].name);
+        gen->symbols[gen->symbolCount].name = NULL;
+    }
 }
 
 static void emit(IRGen* gen, IRInstruction* instr) {
@@ -49,9 +64,10 @@ static void emit(IRGen* gen, IRInstruction* instr) {
 }
 
 static void addSymbol(IRGen* gen, const char* name, int ssaVal, bool isAlloca) {
+    if (!name) return;
     if (gen->symbolCount >= gen->symbolCapacity) {
         gen->symbolCapacity = gen->symbolCapacity == 0 ? 64 : gen->symbolCapacity * 2;
-        gen->symbols = realloc(gen->symbols, sizeof(*gen->symbols) * gen->symbolCapacity);
+        gen->symbols = realloc(gen->symbols, sizeof(*gen->symbols) * (size_t)gen->symbolCapacity);
     }
     gen->symbols[gen->symbolCount].name = strdup(name);
     gen->symbols[gen->symbolCount].ssaVal = ssaVal;
@@ -74,24 +90,49 @@ static int visitExpr(IRGen* gen, Expr* expr) {
             return r;
         }
 
+        case EXPR_GROUPING:
+            return visitExpr(gen, expr->as.grouping.expression);
+
+        case EXPR_UNARY: {
+            int right = visitExpr(gen, expr->as.unary.right);
+            if (right == -1 || !expr->as.unary.operator) return -1;
+            IROpcode opcode;
+            if (strcmp(expr->as.unary.operator, "-") == 0) opcode = IR_OP_NEG;
+            else if (strcmp(expr->as.unary.operator, "!") == 0) opcode = IR_OP_NOT;
+            else return -1;
+            int r = newReg(gen);
+            IRInstruction* instr = createIRInstruction(opcode, r);
+            IROperand opR;
+            opR.type = OPERAND_VAL; opR.as.ssaVal = right;
+            addOperand(instr, opR);
+            emit(gen, instr);
+            return r;
+        }
+
         case EXPR_BINARY: {
             int left = visitExpr(gen, expr->as.binary.left);
             int right = visitExpr(gen, expr->as.binary.right);
-            int r = newReg(gen);
-            
+            if (left == -1 || right == -1 || !expr->as.binary.operator) return -1;
+
+            const char* op = expr->as.binary.operator;
             IROpcode opcode;
-            if (strcmp(expr->as.binary.operator, "+") == 0) opcode = IR_OP_ADD;
-            else if (strcmp(expr->as.binary.operator, "-") == 0) opcode = IR_OP_SUB;
-            else if (strcmp(expr->as.binary.operator, "*") == 0) opcode = IR_OP_MUL;
-            else if (strcmp(expr->as.binary.operator, "/") == 0) opcode = IR_OP_DIV;
-            else if (strcmp(expr->as.binary.operator, "<") == 0) opcode = IR_OP_CMP_LT;
-            else if (strcmp(expr->as.binary.operator, ">") == 0) opcode = IR_OP_CMP_GT;
-            else if (strcmp(expr->as.binary.operator, "==") == 0) opcode = IR_OP_CMP_EQ;
+            bool negateResult = false;
+            if (strcmp(op, "+") == 0) opcode = IR_OP_ADD;
+            else if (strcmp(op, "-") == 0) opcode = IR_OP_SUB;
+            else if (strcmp(op, "*") == 0) opcode = IR_OP_MUL;
+            else if (strcmp(op, "/") == 0) opcode = IR_OP_DIV;
+            else if (strcmp(op, "<") == 0) opcode = IR_OP_CMP_LT;
+            else if (strcmp(op, ">") == 0) opcode = IR_OP_CMP_GT;
+            else if (strcmp(op, "==") == 0) opcode = IR_OP_CMP_EQ;
+            else if (strcmp(op, "!=") == 0) { opcode = IR_OP_CMP_EQ; negateResult = true; }
+            else if (strcmp(op, "<=") == 0) { opcode = IR_OP_CMP_GT; negateResult = true; }
+            else if (strcmp(op, ">=") == 0) { opcode = IR_OP_CMP_LT; negateResult = true; }
             else {
-                fprintf(stderr, "Unsupported IR operator: %s\n", expr->as.binary.operator);
-                exit(1);
+                fprintf(stderr, "Unsupported IR operator: %s\n", op);
+                return -1;
             }
 
+            int r = newReg(gen);
             IRInstruction* instr = createIRInstruction(opcode, r);
             IROperand opL, opR;
             opL.type = OPERAND_VAL; opL.as.ssaVal = left;
@@ -99,11 +140,20 @@ static int visitExpr(IRGen* gen, Expr* expr) {
             addOperand(instr, opL);
             addOperand(instr, opR);
             emit(gen, instr);
+            if (negateResult) {
+                int nr = newReg(gen);
+                IRInstruction* notInstr = createIRInstruction(IR_OP_NOT, nr);
+                IROperand opVal;
+                opVal.type = OPERAND_VAL; opVal.as.ssaVal = r;
+                addOperand(notInstr, opVal);
+                emit(gen, notInstr);
+                return nr;
+            }
             return r;
         }
 
         case EXPR_VARIABLE: {
-            for (int i = 0; i < gen->symbolCount; i++) {
+            for (int i = gen->symbolCount - 1; i >= gen->symbolBase; i--) {
                 if (strcmp(gen->symbols[i].name, expr->as.variable.name) == 0) {
                     if (gen->symbols[i].isAlloca) {
                         int r = newReg(gen);
@@ -123,7 +173,8 @@ static int visitExpr(IRGen* gen, Expr* expr) {
 
         case EXPR_ASSIGN: {
              int val = visitExpr(gen, expr->as.assign.value);
-             for (int i = 0; i < gen->symbolCount; i++) {
+             if (val == -1) return -1;
+             for (int i = gen->symbolCount - 1; i >= gen->symbolBase; i--) {
                 if (strcmp(gen->symbols[i].name, expr->as.assign.name) == 0) {
                     if (gen->symbols[i].isAlloca) {
                         IRInstruction* instr = createIRInstruction(IR_OP_STORE_VAR, -1);
@@ -144,6 +195,7 @@ static int visitExpr(IRGen* gen, Expr* expr) {
 
         case EXPR_CALL: {
             int callee = visitExpr(gen, expr->as.call.callee);
+            if (callee == -1) return -1;
             int r = newReg(gen);
             IRInstruction* instr = createIRInstruction(IR_OP_CALL, r);
             IROperand opCallee;
@@ -153,6 +205,11 @@ static int visitExpr(IRGen* gen, Expr* expr) {
             if (expr->as.call.arguments) {
                 for (int i = 0; i < expr->as.call.arguments->count; i++) {
                     int argVal = visitExpr(gen, expr->as.call.arguments->items[i]);
+                    if (argVal == -1) {
+                        free(instr->operands);
+                        free(instr);
+                        return -1;
+                    }
                     IROperand opArg;
                     opArg.type = OPERAND_VAL; opArg.as.ssaVal = argVal;
                     addOperand(instr, opArg);
@@ -279,6 +336,7 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
 
         case STMT_IF: {
             int condReg = visitExpr(gen, stmt->as.if_stmt.condition);
+            if (condReg == -1) break;
             
             IRBasicBlock* thenBlock = createIRBasicBlock(gen->currentFunc);
             IRBasicBlock* elseBlock = stmt->as.if_stmt.else_branch ? createIRBasicBlock(gen->currentFunc) : NULL;
@@ -298,7 +356,7 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
             // 'then' branch
             gen->currentBlock = thenBlock;
             visitStmt(gen, stmt->as.if_stmt.then_branch);
-            if (!thenBlock->last || thenBlock->last->opcode != IR_OP_RETURN) {
+            if (!isBlockTerminated(gen->currentBlock)) {
                 IRInstruction* jm = createIRInstruction(IR_OP_JUMP, -1);
                 IROperand opM;
                 opM.type = OPERAND_BLOCK; opM.as.block = mergeBlock;
@@ -310,7 +368,7 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
             if (elseBlock) {
                 gen->currentBlock = elseBlock;
                 visitStmt(gen, stmt->as.if_stmt.else_branch);
-                if (!elseBlock->last || elseBlock->last->opcode != IR_OP_RETURN) {
+                if (!isBlockTerminated(gen->currentBlock)) {
                     IRInstruction* jm = createIRInstruction(IR_OP_JUMP, -1);
                     IROperand opM;
                     opM.type = OPERAND_BLOCK; opM.as.block = mergeBlock;
@@ -351,7 +409,7 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
             // Loop body
             gen->currentBlock = loopBlock;
             visitStmt(gen, stmt->as.while_stmt.body);
-            if (!gen->currentBlock->last || gen->currentBlock->last->opcode != IR_OP_RETURN) {
+            if (!isBlockTerminated(gen->currentBlock)) {
                 IRInstruction* jl = createIRInstruction(IR_OP_JUMP, -1);
                 IROperand opBack;
                 opBack.type = OPERAND_BLOCK; opBack.as.block = condBlock;
@@ -364,12 +422,14 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
         }
 
         case STMT_BLOCK: {
+            int savedSymbolCount = gen->symbolCount;
             StmtList* list = stmt->as.block.statements;
             if (list) {
                 for (int i = 0; i < list->count; i++) {
                     visitStmt(gen, list->items[i]);
                 }
             }
+            popSymbolsTo(gen, savedSymbolCount);
             break;
         }
 
@@ -378,21 +438,15 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
             IRFunction* prevFunc = gen->currentFunc;
             IRBasicBlock* prevBlock = gen->currentBlock;
             int prevNextReg = gen->nextReg;
-            // Note: Symbol table handling here is simplified (global vs local). 
-            // In a real compiler we'd push a new scope. For this skeleton, we reset symbols or use a new/nested Gen?
-            // Reusing Gen but strictly we should save/restore symbol table state or use separate one.
-            // For now, let's just clear symbols for the new function scope (simplified).
+            int savedSymbolCount = gen->symbolCount;
+            int savedSymbolBase = gen->symbolBase;
             
-            // Create new function
+            // Create new function with isolated local symbol base
             IRFunction* func = createIRFunction(stmt->as.func_decl.name, stmt->as.func_decl.isAsync);
             gen->currentFunc = func;
             gen->currentBlock = createIRBasicBlock(func);
             gen->nextReg = 0;
-            // Reset symbols (TEMPORARY: destroys global view, good only for local vars in this func)
-            // TODO: Proper Scoping
-            int savedSymbolCount = gen->symbolCount;
-            // gen->symbolCount = 0; // Keeping globals if we had them? 
-            // Let's just append locals. Arguments first.
+            gen->symbolBase = savedSymbolCount;
             
             StringList* params = stmt->as.func_decl.params;
             if (params) {
@@ -402,25 +456,31 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
                 }
             }
 
-            Stmt* blockStmt = createBlockStmt(stmt->as.func_decl.body, 0, 0);
-            visitStmt(gen, blockStmt); 
-            free(blockStmt);
+            if (stmt->as.func_decl.body) {
+                for (int i = 0; i < stmt->as.func_decl.body->count; i++) {
+                    visitStmt(gen, stmt->as.func_decl.body->items[i]);
+                }
+            }
+            if (!isBlockTerminated(gen->currentBlock)) {
+                emit(gen, createIRInstruction(IR_OP_RETURN, -1));
+            }
 
             // Add to module
             if (gen->module->funcCount >= gen->module->funcCapacity) {
                 gen->module->funcCapacity = gen->module->funcCapacity == 0 ? 8 : gen->module->funcCapacity * 2;
-                gen->module->functions = (IRFunction**)realloc(gen->module->functions, sizeof(IRFunction*) * gen->module->funcCapacity);
+                gen->module->functions = (IRFunction**)realloc(gen->module->functions, sizeof(IRFunction*) * (size_t)gen->module->funcCapacity);
             }
             gen->module->functions[gen->module->funcCount++] = func;
             
             func->nextSsaVal = gen->nextReg;
             computeCFGLinks(func);
 
-            // Restore context
+            // Restore context and free local symbol names
+            popSymbolsTo(gen, savedSymbolCount);
+            gen->symbolBase = savedSymbolBase;
             gen->currentFunc = prevFunc;
             gen->currentBlock = prevBlock;
             gen->nextReg = prevNextReg;
-            gen->symbolCount = savedSymbolCount;
             break;
         }
 
@@ -436,6 +496,7 @@ IRModule* generateSSA_IR(StmtList* program) {
     gen.currentFunc = createIRFunction("main", false);
     gen.currentBlock = createIRBasicBlock(gen.currentFunc);
     gen.symbolCount = 0;
+    gen.symbolBase = 0;
     gen.nextReg = 0;
 
     gen.symbols = malloc(sizeof(*gen.symbols) * 64);
@@ -444,7 +505,7 @@ IRModule* generateSSA_IR(StmtList* program) {
     // Add function to module
     if (gen.module->funcCount >= gen.module->funcCapacity) {
         gen.module->funcCapacity = gen.module->funcCapacity == 0 ? 8 : gen.module->funcCapacity * 2;
-        gen.module->functions = (IRFunction**)realloc(gen.module->functions, sizeof(IRFunction*) * gen.module->funcCapacity);
+        gen.module->functions = (IRFunction**)realloc(gen.module->functions, sizeof(IRFunction*) * (size_t)gen.module->funcCapacity);
     }
     gen.module->functions[gen.module->funcCount++] = gen.currentFunc;
 
@@ -453,13 +514,14 @@ IRModule* generateSSA_IR(StmtList* program) {
             visitStmt(&gen, program->items[i]);
         }
     }
+    if (!isBlockTerminated(gen.currentBlock)) {
+        emit(&gen, createIRInstruction(IR_OP_RETURN, -1));
+    }
 
     gen.currentFunc->nextSsaVal = gen.nextReg;
     computeCFGLinks(gen.currentFunc);
 
-    for (int i = 0; i < gen.symbolCount; i++) {
-        free(gen.symbols[i].name);
-    }
+    popSymbolsTo(&gen, 0);
     free(gen.symbols);
 
     return gen.module;
