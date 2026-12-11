@@ -10,10 +10,14 @@
  * Registers all standard library modules with the VM
  */
 
+#include <limits.h>
+#include <math.h>
 #include "../include/common.h"
 #include "../include/vm.h"
 #include "../include/object.h"
 #include "../include/memory.h"
+
+extern VM vm;
 
 // Forward declarations for module creators
 extern ObjModule* create_std_io_module();
@@ -57,7 +61,10 @@ static Value native_len(int argCount, Value* args) {
          return NUMBER_VAL((double)AS_LIST(args[0])->count);
     }
     if (IS_DICTIONARY(args[0])) return NUMBER_VAL((double)AS_DICTIONARY(args[0])->items.count);
-    if (IS_TENSOR(args[0])) return NUMBER_VAL((double)AS_TENSOR(args[0])->dims[0]);
+    if (IS_TENSOR(args[0])) {
+        ObjTensor* t = AS_TENSOR(args[0]);
+        return NUMBER_VAL((t->dimCount > 0 && t->dims) ? (double)t->dims[0] : (double)t->size);
+    }
     return NUMBER_VAL(0);
 }
 
@@ -65,13 +72,14 @@ static Value native_keys(int argCount, Value* args) {
     if (argCount < 1 || !IS_DICTIONARY(args[0])) return NIL_VAL;
     ObjDictionary* dict = AS_DICTIONARY(args[0]);
     ObjList* list = newList();
+    push(&vm, OBJ_VAL(list));
     for (int i = 0; i < dict->items.capacity; i++) {
         Entry* entry = &dict->items.entries[i];
         if (entry->key != NULL) {
             appendToList(list, OBJ_VAL(entry->key));
         }
     }
-    return OBJ_VAL(list);
+    return pop(&vm);
 }
 
 static ObjModule* create_empty_module(VM* pVM, const char* name) {
@@ -114,21 +122,36 @@ static Value native_pop(int argCount, Value* args) {
 }
 
 static Value native_substr(int argCount, Value* args) {
-    if (argCount < 3) return NIL_VAL;
-    if (!IS_STRING(args[0]) || !IS_NUMBER(args[1]) || !IS_NUMBER(args[2])) {
+    if (argCount < 2) return NIL_VAL;
+    if (!IS_STRING(args[0]) || !IS_NUMBER(args[1])) {
         return NIL_VAL;
     }
-    
+
     ObjString* source = AS_STRING(args[0]);
-    int start = (int)AS_NUMBER(args[1]);
-    int length = (int)AS_NUMBER(args[2]);
-    
-    if (start < 0 || start >= source->length) {
+    double startRaw = AS_NUMBER(args[1]);
+    if (!isfinite(startRaw)) return OBJ_VAL(copyString("", 0));
+    int start = (startRaw < (double)INT_MIN) ? INT_MIN
+              : (startRaw > (double)INT_MAX) ? INT_MAX
+              : (int)startRaw;
+
+    if (start < 0) start = 0;
+    if (start >= source->length) {
         return OBJ_VAL(copyString("", 0));
     }
-    if (length < 0) length = 0;
-    if (start + length > source->length) length = source->length - start;
-    
+
+    int length = source->length - start;
+    if (argCount >= 3) {
+        if (!IS_NUMBER(args[2])) return NIL_VAL;
+        double lenRaw = AS_NUMBER(args[2]);
+        if (!isfinite(lenRaw) || lenRaw <= 0.0) {
+            return OBJ_VAL(copyString("", 0));
+        }
+        length = (lenRaw > (double)INT_MAX) ? INT_MAX : (int)lenRaw;
+        if (length > source->length - start) {
+            length = source->length - start;
+        }
+    }
+
     ObjString* result = copyString(source->chars + start, length);
     return OBJ_VAL(result);
 }
