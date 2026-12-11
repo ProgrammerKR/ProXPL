@@ -2,40 +2,86 @@
 # Complete build system for the C-based ProXPL interpreter
 
 CC = gcc
-CFLAGS = -Wall -Wextra -Wno-unused-parameter -Wpedantic -std=c99 -O2 -I../include -Isrc/pxcf/include -Isrc/pxcf/src
-LDFLAGS = -lm -lmimalloc
+CFLAGS = -Wall -Wextra -Wno-unused-parameter -Wpedantic -std=c99 -O2 -Iinclude -Isrc -Isrc/pxcf/include -Isrc/pxcf/src
+LDFLAGS = -lm
 TARGET = prox
 SRCDIR = .
-INCDIR = ../include
+INCDIR = include
 OBJDIR = build/obj
 
-# All source files
-SOURCES = main.c \
+# All source files (matching CMakeLists core sources)
+SOURCES = src/main.c \
+          src/proxpl_api.c \
           src/pxcf/src/error.c \
           src/pxcf/src/lexer.c \
           src/pxcf/src/parser.c \
           src/pxcf/src/pxcf.c \
           src/pxcf/src/serializer.c \
           src/pxcf/src/value.c \
-          lexer/scanner.c \
-          parser/parser.c \
-          parser/ast.c \
-          parser/type_checker.c \
-          runtime/vm.c \
-          runtime/chunk.c \
-          runtime/compiler.c \
-          runtime/value.c \
-          runtime/object.c \
-          runtime/memory.c \
-          runtime/debug.c \
-          stdlib/stdlib_core.c \
-          stdlib/pxcf_bridge.c \
-          stdlib/io_native.c \
-          stdlib/math_native.c \
-          stdlib/string_native.c \
-          stdlib/convert_native.c \
-          stdlib/system_native.c \
-          src/proxpl_api.c
+          src/compiler/lexer/scanner.c \
+          src/compiler/parser/parser.c \
+          src/compiler/parser/ast.c \
+          src/compiler/type_checker.c \
+          src/compiler/bytecode_gen.c \
+          src/compiler/comptime.c \
+          src/compiler/escape_analysis.c \
+          src/compiler/formatter.c \
+          src/compiler/importer.c \
+          src/compiler/ir.c \
+          src/compiler/ir_gen.c \
+          src/compiler/ir_opt.c \
+          src/compiler/optimizer.c \
+          src/compiler/transpiler_ui.c \
+          src/compiler/wasm_gen.c \
+          src/prm/builder.c \
+          src/prm/manifest.c \
+          src/prm/commands/cmd_core.c \
+          src/protos/vm_register.c \
+          src/runtime/vm.c \
+          src/runtime/chunk.c \
+          src/runtime/compiler.c \
+          src/runtime/debug.c \
+          src/runtime/ffi_bridge.c \
+          src/runtime/gc.c \
+          src/runtime/llvm_runtime.c \
+          src/runtime/memory.c \
+          src/runtime/object.c \
+          src/runtime/scheduler.c \
+          src/runtime/supervisor.c \
+          src/runtime/table.c \
+          src/runtime/value.c \
+          src/runtime/vm_helpers.c \
+          src/stdlib/buffer_native.c \
+          src/stdlib/collections_native.c \
+          src/stdlib/convert_native.c \
+          src/stdlib/core_native.c \
+          src/stdlib/db_native.c \
+          src/stdlib/encoding_native.c \
+          src/stdlib/fs_native.c \
+          src/stdlib/gc_native.c \
+          src/stdlib/hash_native.c \
+          src/stdlib/io_native.c \
+          src/stdlib/json_native.c \
+          src/stdlib/math_native.c \
+          src/stdlib/net_native.c \
+          src/stdlib/os_native.c \
+          src/stdlib/path_native.c \
+          src/stdlib/process_native.c \
+          src/stdlib/pxcf_bridge.c \
+          src/stdlib/stdlib_core.c \
+          src/stdlib/string_native.c \
+          src/stdlib/system_native.c \
+          src/stdlib/sys_native.c \
+          src/stdlib/time_native.c \
+          src/stdlib/reflect_native.c \
+          src/utils/error_report.c \
+          src/utils/file_utils.c \
+          src/utils/md5.c \
+          src/utils/sha256.c \
+          src/vm/bytecode.c \
+          src/vm/disasm.c \
+          src/vm/vm_core_opt.c \
+          src/vm/vm_dispatch.c
 
 # Object files
 OBJECTS = $(patsubst %.c,$(OBJDIR)/%.o,$(SOURCES))
@@ -46,12 +92,6 @@ all: $(TARGET)
 # Create object directory structure
 $(OBJDIR):
 	@mkdir -p $(OBJDIR)
-	@mkdir -p $(OBJDIR)/lexer
-	@mkdir -p $(OBJDIR)/parser
-	@mkdir -p $(OBJDIR)/runtime
-	@mkdir -p $(OBJDIR)/stdlib
-	@mkdir -p $(OBJDIR)/src
-	@mkdir -p $(OBJDIR)/src/pxcf/src
 	@touch $(OBJDIR)/.stamp
 
 # Link the executable
@@ -78,10 +118,12 @@ repl: $(TARGET)
 
 # Run a test file
 test: $(TARGET)
-	@if [ -f ../examples/hello.prox ]; then \
-		./$(TARGET) ../examples/hello.prox; \
+	@if [ -f examples/hello.prox ]; then \
+		./$(TARGET) examples/hello.prox; \
+	elif [ -f tests/language/test_basic.prox ]; then \
+		./$(TARGET) tests/language/test_basic.prox; \
 	else \
-		echo "Error: ../examples/hello.prox not found. Please ensure examples are present."; \
+		echo "Error: No test file found."; \
 		exit 1; \
 	fi
 
