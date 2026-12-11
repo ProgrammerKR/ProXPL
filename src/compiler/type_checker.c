@@ -20,9 +20,11 @@ static TypeInfo createType(TypeKind kind) {
 
 static bool isTypesEqual(TypeInfo t1, TypeInfo t2) {
     if (t1.kind != t2.kind) return false;
-    // For structs/classes, check name
-    if (t1.kind == TYPE_CLASS) {
+    // For named nominal types, compare names safely
+    if (t1.kind == TYPE_CLASS || t1.kind == TYPE_INTERFACE ||
+        t1.kind == TYPE_CONTEXT || t1.kind == TYPE_LAYER) {
         if (t1.name && t2.name) return strcmp(t1.name, t2.name) == 0;
+        return t1.name == t2.name;
     }
     // Deep check for functions could go here
     return true;
@@ -33,13 +35,19 @@ static TypeInfo duplicateType(TypeInfo type) {
     if (type.name) copy.name = strdup(type.name);
     if (type.returnType) {
         copy.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
-        *copy.returnType = duplicateType(*type.returnType);
-    }
-    if (type.paramTypes) {
-        copy.paramTypes = (TypeInfo*)malloc(sizeof(TypeInfo) * type.paramCount);
-        for (int i = 0; i < type.paramCount; i++) {
-            copy.paramTypes[i] = duplicateType(type.paramTypes[i]);
+        if (copy.returnType) {
+            *copy.returnType = duplicateType(*type.returnType);
         }
+    }
+    if (type.paramTypes && type.paramCount > 0) {
+        copy.paramTypes = (TypeInfo*)malloc(sizeof(TypeInfo) * type.paramCount);
+        if (copy.paramTypes) {
+            for (int i = 0; i < type.paramCount; i++) {
+                copy.paramTypes[i] = duplicateType(type.paramTypes[i]);
+            }
+        }
+    } else {
+        copy.paramTypes = NULL;
     }
     return copy;
 }
@@ -191,19 +199,25 @@ static TypeInfo checkBinary(TypeChecker* checker, Expr* expr) {
         TypeInfo result = createType(TYPE_UNKNOWN);
         // Propagate taint: if either operand is tainted, result is tainted
         result.isTainted = l.isTainted || r.isTainted;
+        freeTypeInfoMembers(l);
+        freeTypeInfoMembers(r);
         return result;
     }
 
-    // Arithmetic: +, -, *, /, %
+    // Arithmetic: +, -, *, /, %, **
     if (strcmp(op, "+") == 0 || strcmp(op, "-") == 0 || 
-        strcmp(op, "*") == 0 || strcmp(op, "/") == 0) {
+        strcmp(op, "*") == 0 || strcmp(op, "/") == 0 ||
+        strcmp(op, "%") == 0 || strcmp(op, "**") == 0) {
         
         TypeInfo result;
+        bool movedLeft = false;
         
         if (l.kind == TYPE_INT && r.kind == TYPE_INT) {
             result = l; // Int + Int = Int
+            movedLeft = true;
         } else if (l.kind == TYPE_FLOAT && r.kind == TYPE_FLOAT) {
             result = l; // Float + Float = Float
+            movedLeft = true;
         } else if ((l.kind == TYPE_INT && r.kind == TYPE_FLOAT) || 
                    (l.kind == TYPE_FLOAT && r.kind == TYPE_INT)) {
             // Promotion
@@ -212,6 +226,7 @@ static TypeInfo checkBinary(TypeChecker* checker, Expr* expr) {
             // String Concatenation
             if (l.kind == TYPE_STRING && r.kind == TYPE_STRING) {
                 result = l;
+                movedLeft = true;
             } else if (l.kind == TYPE_STRING || r.kind == TYPE_STRING) {
                 // Maybe allow String + Int -> String?
                 result = createType(TYPE_STRING);
@@ -226,43 +241,57 @@ static TypeInfo checkBinary(TypeChecker* checker, Expr* expr) {
         
         // Propagate taint: if either operand is tainted, result is tainted
         result.isTainted = l.isTainted || r.isTainted;
+        if (!movedLeft) freeTypeInfoMembers(l);
+        freeTypeInfoMembers(r);
+        return result;
+    }
+
+    // Bitwise: &, |, ^, <<, >>
+    if (strcmp(op, "&") == 0 || strcmp(op, "|") == 0 ||
+        strcmp(op, "^") == 0 || strcmp(op, "<<") == 0 ||
+        strcmp(op, ">>") == 0) {
+        TypeInfo result = (l.kind == TYPE_INT && r.kind == TYPE_INT)
+                              ? createType(TYPE_INT)
+                              : createType(TYPE_FLOAT);
+        result.isTainted = l.isTainted || r.isTainted;
+        freeTypeInfoMembers(l);
+        freeTypeInfoMembers(r);
         return result;
     }
     
     // Comparisons: <, >, <=, >=
     if (strcmp(op, "<") == 0 || strcmp(op, ">") == 0 || 
         strcmp(op, "<=") == 0 || strcmp(op, ">=") == 0) {
-        
-        if (l.kind == TYPE_INT || l.kind == TYPE_FLOAT || l.kind == TYPE_UNKNOWN || l.kind == TYPE_CLASS) {
-            if (r.kind == TYPE_INT || r.kind == TYPE_FLOAT || r.kind == TYPE_UNKNOWN || r.kind == TYPE_CLASS) {
-                TypeInfo result = createType(TYPE_BOOL);
-                // Comparisons on tainted data produce tainted bool
-                result.isTainted = l.isTainted || r.isTainted;
-                return result;
-            }
+        bool taint = l.isTainted || r.isTainted;
+        bool valid = (l.kind == TYPE_INT || l.kind == TYPE_FLOAT || l.kind == TYPE_UNKNOWN || l.kind == TYPE_CLASS) &&
+                     (r.kind == TYPE_INT || r.kind == TYPE_FLOAT || r.kind == TYPE_UNKNOWN || r.kind == TYPE_CLASS);
+        freeTypeInfoMembers(l);
+        freeTypeInfoMembers(r);
+        if (!valid) {
+            error(checker, expr->line, " Comparison operands must be numbers.");
         }
-        error(checker, expr->line, " Comparison operands must be numbers.");
-        TypeInfo result = createType(TYPE_BOOL); // Return bool to recover
-        result.isTainted = l.isTainted || r.isTainted;
+        TypeInfo result = createType(TYPE_BOOL);
+        result.isTainted = taint;
         return result;
     }
 
     // Equality: ==, !=
     if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
         if (!isTypesEqual(l, r)) {
-            // "1" == 1 is often false in static strict
-             // error(checker, expr->line, "Types must match for equality."); 
-             // Actually, equality between different types is usually just 'false', not an error.
-             // But strict typing often forbids it.
+            // Equality between different types evaluates dynamically
         }
         TypeInfo result = createType(TYPE_BOOL);
         // Equality checks on tainted data produce tainted bool
         result.isTainted = l.isTainted || r.isTainted;
+        freeTypeInfoMembers(l);
+        freeTypeInfoMembers(r);
         return result;
     }
 
     TypeInfo result = createType(TYPE_UNKNOWN);
     result.isTainted = l.isTainted || r.isTainted;
+    freeTypeInfoMembers(l);
+    freeTypeInfoMembers(r);
     return result;
 }
 
@@ -274,14 +303,18 @@ static TypeInfo checkUnary(TypeChecker* checker, Expr* expr) {
         if (r.kind != TYPE_BOOL && r.kind != TYPE_UNKNOWN && r.kind != TYPE_CLASS) {
             error(checker, expr->line, "Example error: '!' requires boolean operand.");
         }
-        return createType(TYPE_BOOL);
+        TypeInfo res = createType(TYPE_BOOL);
+        res.isTainted = r.isTainted;
+        freeTypeInfoMembers(r);
+        return res;
     }
-    if (strcmp(op, "-") == 0) {
+    if (strcmp(op, "-") == 0 || strcmp(op, "~") == 0) {
         if (r.kind != TYPE_INT && r.kind != TYPE_FLOAT && r.kind != TYPE_UNKNOWN && r.kind != TYPE_CLASS) {
             error(checker, expr->line, "Negation requires numeric operand.");
         }
         return r; // Returns same type (Int, Float, Class or Unknown)
     }
+    freeTypeInfoMembers(r);
     return createType(TYPE_UNKNOWN);
 }
 
@@ -357,6 +390,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
                     updateSymbol(checker, expr->as.assign.name, newType);
                 }
             }
+            freeTypeInfoMembers(varType);
             result = valType;
             break;
         }
@@ -369,7 +403,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
              ExprList* args = expr->as.call.arguments;
              if (args) {
                  for (int i=0; i<args->count; i++) {
-                     checkExpr(checker, args->items[i]);
+                     freeTypeInfoMembers(checkExpr(checker, args->items[i]));
                  }
              }
              
@@ -385,16 +419,17 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
              } else {
                  error(checker, expr->line, "Attempt to call non-function.");
              }
+             freeTypeInfoMembers(callee);
              break;
         }
 
         case EXPR_GET:
-            checkExpr(checker, expr->as.get.object);
+            freeTypeInfoMembers(checkExpr(checker, expr->as.get.object));
             result = createType(TYPE_UNKNOWN);
             break;
 
         case EXPR_SET:
-            checkExpr(checker, expr->as.set.object);
+            freeTypeInfoMembers(checkExpr(checker, expr->as.set.object));
             result = checkExpr(checker, expr->as.set.value);
             break;
 
@@ -403,10 +438,10 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
             break;
 
         case EXPR_NEW:
-             checkExpr(checker, expr->as.new_expr.clazz);
+             freeTypeInfoMembers(checkExpr(checker, expr->as.new_expr.clazz));
              if (expr->as.new_expr.args) {
                  for(int i=0; i<expr->as.new_expr.args->count; i++) {
-                     checkExpr(checker, expr->as.new_expr.args->items[i]);
+                     freeTypeInfoMembers(checkExpr(checker, expr->as.new_expr.args->items[i]));
                  }
              }
              result = createType(TYPE_CLASS);
@@ -415,7 +450,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
 
         case EXPR_INDEX: {
             // Array/Matrix indexing returns tainted values (IFC)
-            checkExpr(checker, expr->as.index.target);
+            freeTypeInfoMembers(checkExpr(checker, expr->as.index.target));
             TypeInfo index = checkExpr(checker, expr->as.index.index);
 
             // Index should be numeric or string (for dictionary-like access)
@@ -423,6 +458,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
                 index.kind != TYPE_STRING && index.kind != TYPE_UNKNOWN) {
                 error(checker, expr->line, "Array index must be a number or string.");
             }
+            freeTypeInfoMembers(index);
 
             // For arrays/lists, we don't have element type info, so return UNKNOWN
             // The key point is marking it as TAINTED
@@ -443,13 +479,16 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
             // Result of unwrap is unknown (since we don't have generics in type checker)
             result = createType(TYPE_UNKNOWN);
             result.isTainted = val.isTainted;
+            freeTypeInfoMembers(val);
             break;
         }
 
         case EXPR_LIST: {
              // Preserve existing type info if set (e.g. Tensor tag from Parser)
              if (expr->inferredType.name && strncmp(expr->inferredType.name, "__TENSOR__", 10) == 0) {
-                 result.name = strdup(expr->inferredType.name); 
+                 result.name = expr->inferredType.name;
+                 expr->inferredType.name = NULL;
+                 result.paramCount = expr->inferredType.paramCount;
              }
              
              // Check elements
@@ -457,6 +496,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
                  for(int i=0; i<expr->as.list.elements->count; i++) {
                      TypeInfo elemType = checkExpr(checker, expr->as.list.elements->items[i]);
                      result.isTainted = result.isTainted || elemType.isTainted;
+                     freeTypeInfoMembers(elemType);
                  }
              }
              break;
@@ -473,6 +513,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
                 for (int i = 0; i < expr->as.template_literal.parts->count; i++) {
                     TypeInfo partType = checkExpr(checker, expr->as.template_literal.parts->items[i]);
                     result.isTainted = result.isTainted || partType.isTainted;
+                    freeTypeInfoMembers(partType);
                 }
             }
             break;
@@ -484,7 +525,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
     }
     
     expr->inferredType = result;
-    return result;
+    return duplicateType(expr->inferredType);
 }
 
 static void checkStmt(TypeChecker* checker, Stmt* stmt) {
@@ -500,8 +541,9 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                 
                 if (declaredType.kind == TYPE_UNKNOWN) {
                     // Inference
-                    declaredType = initType;
-                    stmt->as.var_decl.type = initType; 
+                    freeTypeInfoMembers(stmt->as.var_decl.type);
+                    stmt->as.var_decl.type = initType;
+                    declaredType = stmt->as.var_decl.type;
                 } else {
                     if (!isTypesEqual(declaredType, initType) && initType.kind != TYPE_UNKNOWN) {
                         // Allow Int -> Float
@@ -509,6 +551,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                              error(checker, stmt->line, "Variable initializer type mismatch.");
                         }
                     }
+                    freeTypeInfoMembers(initType);
                 }
             } else {
                 // No initializer. If type is unknown, that's an issue for static typing.
@@ -538,7 +581,9 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
              // We need to capture return type if specified or inferred
              if (stmt->as.func_decl.returnType.kind != TYPE_UNKNOWN) {
                  funcType.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
-                 *funcType.returnType = stmt->as.func_decl.returnType;
+                 if (funcType.returnType) {
+                     *funcType.returnType = duplicateType(stmt->as.func_decl.returnType);
+                 }
              } else {
                  // Will try to infer from body later?
                  // For recursion, we need to define symbol first.
@@ -547,6 +592,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
              
              // Define function symbol in CURRENT scope (before entering body)
              defineSymbol(checker, stmt->as.func_decl.name, funcType);
+             freeTypeInfoMembers(funcType);
              
              // Check trait bounds for generic parameters
              if (stmt->as.func_decl.genericBounds) {
@@ -564,6 +610,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                              snprintf(msg, sizeof(msg), "'%s' is not a trait/interface.", boundName);
                              error(checker, stmt->line, msg);
                          }
+                         freeTypeInfoMembers(traitInfo);
                      }
                  }
              }
@@ -697,7 +744,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
         }
 
         case STMT_EXPRESSION:
-            checkExpr(checker, stmt->as.expression.expression);
+            freeTypeInfoMembers(checkExpr(checker, stmt->as.expression.expression));
             break;
 
         case STMT_BLOCK:
@@ -710,7 +757,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             break;
             
         case STMT_IF:
-            checkExpr(checker, stmt->as.if_stmt.condition); 
+            freeTypeInfoMembers(checkExpr(checker, stmt->as.if_stmt.condition));
             // Expect Bool?
             // if (condType.kind != TYPE_BOOL) ...
             checkStmt(checker, stmt->as.if_stmt.then_branch);
@@ -718,19 +765,19 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             break;
         
         case STMT_WHILE:
-            checkExpr(checker, stmt->as.while_stmt.condition);
+            freeTypeInfoMembers(checkExpr(checker, stmt->as.while_stmt.condition));
             checkStmt(checker, stmt->as.while_stmt.body);
             break;
 
         case STMT_FOR:
             if (stmt->as.for_stmt.initializer) checkStmt(checker, stmt->as.for_stmt.initializer);
-            if (stmt->as.for_stmt.condition) checkExpr(checker, stmt->as.for_stmt.condition);
-            if (stmt->as.for_stmt.increment) checkExpr(checker, stmt->as.for_stmt.increment);
+            if (stmt->as.for_stmt.condition) freeTypeInfoMembers(checkExpr(checker, stmt->as.for_stmt.condition));
+            if (stmt->as.for_stmt.increment) freeTypeInfoMembers(checkExpr(checker, stmt->as.for_stmt.increment));
             checkStmt(checker, stmt->as.for_stmt.body);
             break;
             
         case STMT_PRINT:
-            checkExpr(checker, stmt->as.print.expression);
+            freeTypeInfoMembers(checkExpr(checker, stmt->as.print.expression));
             break;
 
         case STMT_RETURN: {
@@ -740,7 +787,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             } else {
                 retType = createType(TYPE_VOID);
             }
-            PROXPL_UNUSED(retType); // Suppress unused variable warning until TODOs are implemented
+            freeTypeInfoMembers(retType);
             // TODO: Match validity against current function return type
             break;
         }
@@ -749,10 +796,13 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             TypeInfo intentType = createType(TYPE_FUNCTION);
             if (stmt->as.intent_decl.returnType.kind != TYPE_UNKNOWN) {
                 intentType.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
-                *intentType.returnType = stmt->as.intent_decl.returnType;
+                if (intentType.returnType) {
+                    *intentType.returnType = duplicateType(stmt->as.intent_decl.returnType);
+                }
             }
             // Define intent as a function-like symbol so calls work
             defineSymbol(checker, stmt->as.intent_decl.name, intentType);
+            freeTypeInfoMembers(intentType);
             break;
         }
 
@@ -762,6 +812,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             if (target.kind == TYPE_UNKNOWN) {
                  error(checker, stmt->line, "Resolver matches unknown intent.");
             }
+            freeTypeInfoMembers(target);
             
             // Check body
             beginScope(checker);
@@ -935,14 +986,16 @@ void initTypeChecker(TypeChecker *checker) {
     // clock() -> Float
     TypeInfo clockType = createType(TYPE_FUNCTION);
     clockType.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
-    *clockType.returnType = createType(TYPE_FLOAT);
+    if (clockType.returnType) *clockType.returnType = createType(TYPE_FLOAT);
     defineSymbol(checker, "clock", clockType);
+    freeTypeInfoMembers(clockType);
 
-    // len(str) -> Float
+    // len(str) -> Int
     TypeInfo lenType = createType(TYPE_FUNCTION);
     lenType.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
-    *lenType.returnType = createType(TYPE_INT);
+    if (lenType.returnType) *lenType.returnType = createType(TYPE_INT);
     defineSymbol(checker, "len", lenType);
+    freeTypeInfoMembers(lenType);
 }
 
 bool checkTypes(TypeChecker *checker, StmtList *statements) {
