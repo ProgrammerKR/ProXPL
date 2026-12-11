@@ -38,15 +38,25 @@ static Value native_type_of(int argCount, Value* args) {
     if (IS_OBJ(v)) {
         switch (OBJ_TYPE(v)) {
             case OBJ_STRING: return OBJ_VAL(copyString("string", 6));
+            case OBJ_CLOSURE:
             case OBJ_FUNCTION: return OBJ_VAL(copyString("function", 8));
             case OBJ_NATIVE: return OBJ_VAL(copyString("native", 6));
             case OBJ_MODULE: return OBJ_VAL(copyString("module", 6));
+            case OBJ_LIST: return OBJ_VAL(copyString("list", 4));
+            case OBJ_DICTIONARY: return OBJ_VAL(copyString("dictionary", 10));
+            case OBJ_TENSOR: return OBJ_VAL(copyString("tensor", 6));
             case OBJ_CLASS: return OBJ_VAL(copyString("class", 5));
             case OBJ_INSTANCE: {
                 ObjInstance* instance = AS_INSTANCE(v);
-                return OBJ_VAL(copyString(instance->klass->name->chars, instance->klass->name->length));
+                if (instance->klass && instance->klass->name) {
+                    return OBJ_VAL(copyString(instance->klass->name->chars, instance->klass->name->length));
+                }
+                return OBJ_VAL(copyString("instance", 8));
             }
             case OBJ_BOUND_METHOD: return OBJ_VAL(copyString("method", 6));
+            case OBJ_FOREIGN: return OBJ_VAL(copyString("foreign", 7));
+            case OBJ_TASK: return OBJ_VAL(copyString("task", 4));
+            case OBJ_CHANNEL: return OBJ_VAL(copyString("channel", 7));
             default: return OBJ_VAL(copyString("object", 6));
         }
     }
