@@ -397,6 +397,10 @@ function validateTextDocument(textDocument: TextDocument): void {
 		col: number;
 	}
 	const stack: Bracket[] = [];
+	let inBlockComment = false;
+	let inTemplate = false;
+	let templateStartLine = 0;
+	let templateStartCol = 0;
 
 	for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
 		const line = lines[lineIndex];
@@ -405,16 +409,31 @@ function validateTextDocument(textDocument: TextDocument): void {
 		let inString = false;
 		let stringChar = '';
 		let stringStartCol = 0;
-		let inTemplate = false;
-		let templateStartCol = 0;
+		const lineStartsInSpecial = inBlockComment || inTemplate;
 
 		for (let col = 0; col < line.length; col++) {
 			const char = line[col];
+			const nextChar = col + 1 < line.length ? line[col + 1] : '';
 			const prevChar = col > 0 ? line[col - 1] : '';
 
-			// Skip single-line comments
-			if (!inString && !inTemplate && char === '/' && line[col + 1] === '/') {
-				break;
+			if (inBlockComment) {
+				if (char === '*' && nextChar === '/') {
+					inBlockComment = false;
+					col++;
+				}
+				continue;
+			}
+
+			if (!inString && !inTemplate) {
+				if (char === '/' && nextChar === '*') {
+					inBlockComment = true;
+					col++;
+					continue;
+				}
+				// Skip single-line comments
+				if (char === '/' && nextChar === '/') {
+					break;
+				}
 			}
 
 			// Strings
@@ -428,10 +447,11 @@ function validateTextDocument(textDocument: TextDocument): void {
 				}
 			}
 
-			// Template Literals `...`
+			// Template Literals `...` (can span multiple lines)
 			if (char === '`' && prevChar !== '\\' && !inString) {
 				if (!inTemplate) {
 					inTemplate = true;
+					templateStartLine = lineIndex;
 					templateStartCol = col;
 				} else {
 					inTemplate = false;
@@ -487,18 +507,32 @@ function validateTextDocument(textDocument: TextDocument): void {
 		}
 
 		// Check for common syntax patterns like `let = value` (missing variable name)
-		const missingVarMatch = line.match(/\b(let|var|const)\s*(=|;)/);
-		if (missingVarMatch && missingVarMatch.index !== undefined) {
-			diagnostics.push({
-				severity: DiagnosticSeverity.Error,
-				range: {
-					start: { line: lineIndex, character: missingVarMatch.index },
-					end: { line: lineIndex, character: missingVarMatch.index + missingVarMatch[0].length }
-				},
-				message: `Missing identifier name after '${missingVarMatch[1]}'`,
-				source: 'proxpl-lsp'
-			});
+		if (!lineStartsInSpecial && !inBlockComment && !inTemplate) {
+			const missingVarMatch = line.match(/\b(let|var|const)\s*(=|;)/);
+			if (missingVarMatch && missingVarMatch.index !== undefined) {
+				diagnostics.push({
+					severity: DiagnosticSeverity.Error,
+					range: {
+						start: { line: lineIndex, character: missingVarMatch.index },
+						end: { line: lineIndex, character: missingVarMatch.index + missingVarMatch[0].length }
+					},
+					message: `Missing identifier name after '${missingVarMatch[1]}'`,
+					source: 'proxpl-lsp'
+				});
+			}
 		}
+	}
+
+	if (inTemplate) {
+		diagnostics.push({
+			severity: DiagnosticSeverity.Error,
+			range: {
+				start: { line: templateStartLine, character: templateStartCol },
+				end: { line: templateStartLine, character: templateStartCol + 1 }
+			},
+			message: 'Unterminated template literal (missing closing `)',
+			source: 'proxpl-lsp'
+		});
 	}
 
 	// Check for any unclosed open brackets
@@ -595,16 +629,17 @@ connection.onDefinition(
 
 		if (!word) return null;
 
+		const escapedWord = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 		// Regex patterns for symbols
 		const patterns = [
-			new RegExp(`\\bfunc\\s+(${word})\\s*\\(`, 'g'),
-			new RegExp(`\\bclass\\s+(${word})\\b`, 'g'),
-			new RegExp(`\\bactor\\s+(${word})\\b`, 'g'),
-			new RegExp(`\\bintent\\s+(${word})\\b`, 'g'),
-			new RegExp(`\\bresolver\\s+(${word})\\b`, 'g'),
-			new RegExp(`\\bcontext\\s+(${word})\\b`, 'g'),
-			new RegExp(`\\blayer\\s+(${word})\\b`, 'g'),
-			new RegExp(`\\b(let|var|const)\\s+(${word})\\b`, 'g')
+			new RegExp(`\\bfunc\\s+(${escapedWord})\\s*\\(`, 'g'),
+			new RegExp(`\\bclass\\s+(${escapedWord})\\b`, 'g'),
+			new RegExp(`\\bactor\\s+(${escapedWord})\\b`, 'g'),
+			new RegExp(`\\bintent\\s+(${escapedWord})\\b`, 'g'),
+			new RegExp(`\\bresolver\\s+(${escapedWord})\\b`, 'g'),
+			new RegExp(`\\bcontext\\s+(${escapedWord})\\b`, 'g'),
+			new RegExp(`\\blayer\\s+(${escapedWord})\\b`, 'g'),
+			new RegExp(`\\b(let|var|const)\\s+(${escapedWord})\\b`, 'g')
 		];
 
 		for (const pattern of patterns) {
