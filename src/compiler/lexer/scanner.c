@@ -123,15 +123,18 @@ static Token string(Scanner *scanner) {
     if (peek(scanner) == '\\') {
         advance(scanner); // Consume backslash
         if (isAtEnd(scanner)) break;
-        // Consume escaped character immediately so it's not checked as a quote
-        // Also handle newlines in escaped chars if necessary (e.g. escaped literal newline?)
-        if (peek(scanner) == '\n') scanner->line++;
+        if (peek(scanner) == '\n') {
+            scanner->line++;
+            scanner->currentColumn = 1;
+        }
         advance(scanner);
         continue; 
     }
 
-    if (peek(scanner) == '\n')
+    if (peek(scanner) == '\n') {
       scanner->line++;
+      scanner->currentColumn = 1;
+    }
     advance(scanner);
   }
 
@@ -315,6 +318,7 @@ static PxTokenType identifierType(Scanner *scanner) {
   case 'd':
     if (scanner->current - scanner->start > 1) {
       switch (scanner->start[1]) {
+      case 'a': return checkKeyword(scanner, 2, 5, "taset", TOKEN_DATASET);
       case 'e':
         if (scanner->current - scanner->start > 2) {
           switch (scanner->start[2]) {
@@ -322,10 +326,6 @@ static PxTokenType identifierType(Scanner *scanner) {
               if (scanner->current - scanner->start > 3 && scanner->start[3] == 'r')
                   return checkKeyword(scanner, 4, 3, "ypt", TOKEN_DECRYPT);
               return checkKeyword(scanner, 3, 2, "ay", TOKEN_DECAY);
-            case 'i': return checkKeyword(scanner, 2, 9, "stributed", TOKEN_DISTRIBUTED);
-            case 'a':
-              if (scanner->current - scanner->start > 6) return checkKeyword(scanner, 2, 5, "taset", TOKEN_DATASET);
-              return checkKeyword(scanner, 2, 3, "cay", TOKEN_DECAY); 
             case 'f':
               if (scanner->current - scanner->start > 3) {
                 switch (scanner->start[3]) {
@@ -337,6 +337,7 @@ static PxTokenType identifierType(Scanner *scanner) {
           }
         }
         break;
+      case 'i': return checkKeyword(scanner, 2, 9, "stributed", TOKEN_DISTRIBUTED);
       case 'o': return checkKeyword(scanner, 2, 0, "", TOKEN_DO);
       }
     }
@@ -601,8 +602,12 @@ static PxTokenType identifierType(Scanner *scanner) {
       switch (scanner->start[1]) {
       case 't': return checkKeyword(scanner, 2, 3, "ate", TOKEN_UI_STATE);
       case 'T': return checkKeyword(scanner, 2, 3, "YLE", TOKEN_UI_STYLE);
-      case 'e': return checkKeyword(scanner, 2, 5, "ction", TOKEN_UI_SECTION);
-      case 'l': return checkKeyword(scanner, 2, 4, "ect", TOKEN_UI_SELECT);
+      case 'e':
+        if (scanner->current - scanner->start > 2) {
+          if (scanner->start[2] == 'c') return checkKeyword(scanner, 3, 4, "tion", TOKEN_UI_SECTION);
+          if (scanner->start[2] == 'l') return checkKeyword(scanner, 3, 3, "ect", TOKEN_UI_SELECT);
+        }
+        break;
       }
     }
     break;
