@@ -15,6 +15,7 @@ static void initBuffer(ByteBuffer* buf) {
     buf->capacity = 1024;
     buf->size = 0;
     buf->data = (uint8_t*)malloc(buf->capacity);
+    if (!buf->data) buf->capacity = 0;
 }
 
 static void freeBuffer(ByteBuffer* buf) {
@@ -25,9 +26,13 @@ static void freeBuffer(ByteBuffer* buf) {
 }
 
 static void writeByte(ByteBuffer* buf, uint8_t byte) {
+    if (!buf->data) return;
     if (buf->size + 1 > buf->capacity) {
-        buf->capacity *= 2;
-        buf->data = (uint8_t*)realloc(buf->data, buf->capacity);
+        size_t newCap = buf->capacity ? buf->capacity * 2 : 1024;
+        uint8_t* grown = (uint8_t*)realloc(buf->data, newCap);
+        if (!grown) return;
+        buf->data = grown;
+        buf->capacity = newCap;
     }
     buf->data[buf->size++] = byte;
 }
@@ -117,19 +122,21 @@ static void compileExprToWasm(Expr* expr, ByteBuffer* code, uint32_t* stringOffs
             else if (strcmp(expr->as.binary.operator, "!=") == 0) writeByte(code, 0x47); // i32.ne
             else if (strcmp(expr->as.binary.operator, "<") == 0) writeByte(code, 0x48); // i32.lt_s
             else if (strcmp(expr->as.binary.operator, "<=") == 0) writeByte(code, 0x4C); // i32.le_s
-            else if (strcmp(expr->as.binary.operator, ">") == 0) writeByte(code, 0x4E); // i32.gt_s
+            else if (strcmp(expr->as.binary.operator, ">") == 0) writeByte(code, 0x4A); // i32.gt_s
             else if (strcmp(expr->as.binary.operator, ">=") == 0) writeByte(code, 0x4E); // i32.ge_s
             break;
         }
         case EXPR_UNARY: {
-            compileExprToWasm(expr->as.unary.right, code, stringOffset, dataContent);
-            if (strcmp(expr->as.unary.operator, "-") == 0) {
-                // Negate: 0 - val
+            if (expr->as.unary.operator && strcmp(expr->as.unary.operator, "-") == 0) {
+                // Negate: 0 - val (evaluate right once!)
                 writeByte(code, 0x41); writeI32Leb128(code, 0); // i32.const 0
                 compileExprToWasm(expr->as.unary.right, code, stringOffset, dataContent);
                 writeByte(code, 0x6B); // i32.sub
-            } else if (strcmp(expr->as.unary.operator, "!") == 0) {
+            } else if (expr->as.unary.operator && strcmp(expr->as.unary.operator, "!") == 0) {
+                compileExprToWasm(expr->as.unary.right, code, stringOffset, dataContent);
                 writeByte(code, 0x45); // i32.eqz
+            } else {
+                compileExprToWasm(expr->as.unary.right, code, stringOffset, dataContent);
             }
             break;
         }
@@ -137,20 +144,25 @@ static void compileExprToWasm(Expr* expr, ByteBuffer* code, uint32_t* stringOffs
             compileExprToWasm(expr->as.grouping.expression, code, stringOffset, dataContent);
             break;
         case EXPR_CALL: {
-            if (expr->as.call.callee->type == EXPR_VARIABLE) {
+            if (expr->as.call.callee && expr->as.call.callee->type == EXPR_VARIABLE) {
                 const char* fnName = expr->as.call.callee->as.variable.name;
                 int argCount = expr->as.call.arguments ? expr->as.call.arguments->count : 0;
-                for (int i = 0; i < argCount; i++) {
-                    compileExprToWasm(expr->as.call.arguments->items[i], code, stringOffset, dataContent);
-                }
-                if (strcmp(fnName, "print") == 0) {
+                if (strcmp(fnName, "print") == 0 && argCount == 1) {
+                    compileExprToWasm(expr->as.call.arguments->items[0], code, stringOffset, dataContent);
                     writeByte(code, 0x10); // call
                     writeU32Leb128(code, 0); // import index 0: env.print_num
-                } else if (strcmp(fnName, "print_str") == 0) {
+                    writeByte(code, 0x41); writeI32Leb128(code, 0); // expression result
+                    break;
+                } else if (strcmp(fnName, "print_str") == 0 && argCount == 1) {
+                    compileExprToWasm(expr->as.call.arguments->items[0], code, stringOffset, dataContent);
                     writeByte(code, 0x10); // call
                     writeU32Leb128(code, 1); // import index 1: env.print_str
+                    writeByte(code, 0x41); writeI32Leb128(code, 0); // expression result
+                    break;
                 }
             }
+            // Balance stack for unsupported calls in minimal Wasm target
+            writeByte(code, 0x41); writeI32Leb128(code, 0);
             break;
         }
         default:
@@ -170,11 +182,18 @@ static void compileStmtToWasm(Stmt* stmt, ByteBuffer* code, uint32_t* stringOffs
         case STMT_PRINT:
             compileExprToWasm(stmt->as.print.expression, code, stringOffset, dataContent);
             writeByte(code, 0x10); // call
-            writeU32Leb128(code, 0); // import index 0 (env.print_num)
+            if (stmt->as.print.expression &&
+                stmt->as.print.expression->type == EXPR_LITERAL &&
+                IS_STRING(stmt->as.print.expression->as.literal.value)) {
+                writeU32Leb128(code, 1); // import index 1 (env.print_str)
+            } else {
+                writeU32Leb128(code, 0); // import index 0 (env.print_num)
+            }
             break;
         case STMT_RETURN:
             if (stmt->as.return_stmt.value) {
                 compileExprToWasm(stmt->as.return_stmt.value, code, stringOffset, dataContent);
+                writeByte(code, 0x1A); // drop since _start returns void
             }
             writeByte(code, 0x0F); // return
             break;
@@ -197,8 +216,10 @@ static void compileStmtToWasm(Stmt* stmt, ByteBuffer* code, uint32_t* stringOffs
 }
 
 bool compileToWasm(StmtList* program, const char* outWasmPath, const WasmOptions* options) {
+    if (!outWasmPath) return false;
     ByteBuffer wasm;
     initBuffer(&wasm);
+    if (!wasm.data) return false;
 
     // Magic number: \0asm
     writeBytes(&wasm, (const uint8_t*)"\0asm", 4);
@@ -367,7 +388,9 @@ bool compileToWasm(StmtList* program, const char* outWasmPath, const WasmOptions
         if (options->emitHtml) {
             char htmlPath[512];
             snprintf(htmlPath, sizeof(htmlPath), "%s.html", options->outputPrefix ? options->outputPrefix : "app");
-            emitWasmHtmlRunner(htmlPath, jsPath, "ProXPL Wasm Application");
+            const char* jsBase = strrchr(jsPath, '/');
+            if (!jsBase) jsBase = strrchr(jsPath, '\\');
+            emitWasmHtmlRunner(htmlPath, jsBase ? jsBase + 1 : jsPath, "ProXPL Wasm Application");
         }
     }
 
@@ -383,10 +406,10 @@ bool emitWasmJsGlue(const char* outJsPath, const char* wasmFileName) {
     fprintf(f, "  let wasmMemory = null;\n");
     fprintf(f, "  const textDecoder = new TextDecoder('utf-8');\n\n");
     fprintf(f, "  function readString(ptr) {\n");
-    fprintf(f, "    if (!wasmMemory) return '';\n");
+    fprintf(f, "    if (!wasmMemory || ptr < 0) return '';\n");
     fprintf(f, "    const mem = new Uint8Array(wasmMemory.buffer);\n");
     fprintf(f, "    let end = ptr;\n");
-    fprintf(f, "    while (mem[end] !== 0) end++;\n");
+    fprintf(f, "    while (end < mem.length && mem[end] !== 0) end++;\n");
     fprintf(f, "    return textDecoder.decode(mem.subarray(ptr, end));\n");
     fprintf(f, "  }\n\n");
     fprintf(f, "  const imports = {\n");
