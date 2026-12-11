@@ -22,7 +22,7 @@ static void* safe_realloc(void* ptr, size_t size) {
     return new_ptr;
 }
 
-IRModule* createIRModule() {
+IRModule* createIRModule(void) {
     IRModule* module = (IRModule*)safe_malloc(sizeof(IRModule));
     module->functions = NULL;
     module->funcCount = 0;
@@ -32,7 +32,7 @@ IRModule* createIRModule() {
 
 IRFunction* createIRFunction(const char* name, bool isAsync) {
     IRFunction* func = (IRFunction*)safe_malloc(sizeof(IRFunction));
-    func->name = strdup(name);
+    func->name = name ? strdup(name) : strdup("<anon>");
     func->entry = NULL;
     func->blocks = NULL;
     func->blockCount = 0;
@@ -43,6 +43,7 @@ IRFunction* createIRFunction(const char* name, bool isAsync) {
 }
 
 IRBasicBlock* createIRBasicBlock(IRFunction* func) {
+    if (!func) return NULL;
     IRBasicBlock* block = (IRBasicBlock*)safe_malloc(sizeof(IRBasicBlock));
     block->id = func->blockCount;
     block->first = NULL;
@@ -81,7 +82,8 @@ IRInstruction* createIRInstruction(IROpcode opcode, int result) {
 }
 
 void addOperand(IRInstruction* instr, IROperand op) {
-    instr->operands = (IROperand*)safe_realloc(instr->operands, sizeof(IROperand) * (instr->operandCount + 1));
+    if (!instr) return;
+    instr->operands = (IROperand*)safe_realloc(instr->operands, sizeof(IROperand) * (size_t)(instr->operandCount + 1));
     instr->operands[instr->operandCount++] = op;
 }
 
@@ -150,21 +152,28 @@ static void addEdge(IRBasicBlock* from, IRBasicBlock* to) {
 }
 
 void computeCFGLinks(IRFunction* func) {
+    if (!func) return;
     for (int i = 0; i < func->blockCount; i++) {
         IRBasicBlock* block = func->blocks[i];
+        if (!block) continue;
         block->predCount = 0;
         block->succCount = 0;
     }
 
     for (int i = 0; i < func->blockCount; i++) {
         IRBasicBlock* block = func->blocks[i];
+        if (!block) continue;
         IRInstruction* instr = block->first;
         while (instr) {
             if (instr->opcode == IR_OP_JUMP) {
-                addEdge(block, instr->operands[0].as.block);
+                if (instr->operandCount >= 1 && instr->operands[0].type == OPERAND_BLOCK) {
+                    addEdge(block, instr->operands[0].as.block);
+                }
             } else if (instr->opcode == IR_OP_JUMP_IF) {
-                addEdge(block, instr->operands[1].as.block);
-                if (instr->operandCount > 2 && instr->operands[2].type == OPERAND_BLOCK) {
+                if (instr->operandCount >= 2 && instr->operands[1].type == OPERAND_BLOCK) {
+                    addEdge(block, instr->operands[1].as.block);
+                }
+                if (instr->operandCount >= 3 && instr->operands[2].type == OPERAND_BLOCK) {
                     addEdge(block, instr->operands[2].as.block);
                 }
             }
@@ -174,11 +183,14 @@ void computeCFGLinks(IRFunction* func) {
 }
 
 void dumpIR(IRModule* module) {
+    if (!module) return;
     for (int i = 0; i < module->funcCount; i++) {
         IRFunction* func = module->functions[i];
-        printf("function %s {\n", func->name);
+        if (!func) continue;
+        printf("function %s {\n", func->name ? func->name : "<anon>");
         for (int j = 0; j < func->blockCount; j++) {
             IRBasicBlock* block = func->blocks[j];
+            if (!block) continue;
             printf("  block%d:\n", block->id);
             IRInstruction* instr = block->first;
             while (instr) {
@@ -186,15 +198,15 @@ void dumpIR(IRModule* module) {
                 if (instr->result != -1) printf("%%v%d = ", instr->result);
                 printf("%s", irOpName(instr->opcode));
                 for (int k = 0; k < instr->operandCount; k++) {
-                    if (instr->opcode == IR_OP_PHI && k % 2 == 0) printf( (k == 0) ? " " : " | ");
-                    else printf(", ");
+                    if (instr->opcode == IR_OP_PHI && k % 2 == 0) printf((k == 0) ? " " : " | ");
+                    else printf((k == 0) ? " " : ", ");
 
                     IROperand* op = &instr->operands[k];
                     if (op->type == OPERAND_VAL) printf("%%v%d", op->as.ssaVal);
                     else if (op->type == OPERAND_CONST) {
                         printValue(op->as.constant);
                     }
-                    else if (op->type == OPERAND_BLOCK) printf("block%d", op->as.block->id);
+                    else if (op->type == OPERAND_BLOCK) printf("block%d", op->as.block ? op->as.block->id : -1);
                 }
                 printf("\n");
                 instr = instr->next;
@@ -205,10 +217,13 @@ void dumpIR(IRModule* module) {
 }
 
 void freeIRModule(IRModule* module) {
+    if (!module) return;
     for (int i = 0; i < module->funcCount; i++) {
         IRFunction* func = module->functions[i];
+        if (!func) continue;
         for (int j = 0; j < func->blockCount; j++) {
             IRBasicBlock* block = func->blocks[j];
+            if (!block) continue;
             IRInstruction* curr = block->first;
             while (curr) {
                 IRInstruction* next = curr->next;
