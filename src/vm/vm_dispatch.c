@@ -66,6 +66,7 @@ static Value get_const(const Chunk *c, uint64_t idx) {
 
 /* Simple runtime: implement only a few opcodes to validate dispatch */
 static int vm_execute_simple(const Chunk *chunk) {
+    if (!chunk || !chunk->code || chunk->count < 0) return -1;
     VMState vm;
     memset(&vm,0,sizeof(vm));
     vm.chunk = chunk;
@@ -73,29 +74,26 @@ static int vm_execute_simple(const Chunk *chunk) {
     vm.sp = 0;
 
 #if defined(__GNUC__) || defined(__clang__)
-    /* ---------- Fix 1: initialize dispatch table ONCE, before the loop ----------
-     * Previously these assignments were inside the loop body, re-running on
-     * every iteration and negating the entire computed-goto speed advantage.
-     * Moving them here gives the ~2x dispatch throughput improvement. */
-    static void *dispatch_table[256];
-    /* Fix 2: pre-fill every slot with &&do_INVALID so unrecognized opcodes
-     * jump to a safe error handler instead of NULL -> UB / crash. */
-    for (int _i = 0; _i < 256; _i++) dispatch_table[_i] = &&do_INVALID;
-    dispatch_table[OP_NOP]      = &&do_NOP;
-    dispatch_table[OP_CONSTANT] = &&do_CONSTANT;
-    dispatch_table[OP_CALL]     = &&do_CALL;
-    dispatch_table[OP_HALT]     = &&do_HALT;
-    dispatch_table[OP_ADD]      = &&do_ADD;
-    dispatch_table[OP_POP]      = &&do_POP;
-    /* OP_RETURN treated as HALT in this simple runner */
-    dispatch_table[OP_RETURN]   = &&do_HALT;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverride-init"
+    static void * const dispatch_table[256] = {
+        [0 ... 255]    = &&do_INVALID,
+        [OP_NOP]       = &&do_NOP,
+        [OP_CONSTANT]  = &&do_CONSTANT,
+        [OP_CALL]      = &&do_CALL,
+        [OP_HALT]      = &&do_HALT,
+        [OP_ADD]       = &&do_ADD,
+        [OP_POP]       = &&do_POP,
+        [OP_RETURN]    = &&do_HALT
+    };
+#pragma GCC diagnostic pop
     #define DISPATCH() goto *dispatch_table[opcode]
 #else
     #define DISPATCH() goto dispatch_switch
 #endif
 
     for (;;) {
-        if (vm.ip >= chunk->count) { return 0; }
+        if (vm.ip >= (size_t)chunk->count) { return 0; }
         uint8_t opcode = chunk->code[vm.ip++];
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -108,21 +106,25 @@ static int vm_execute_simple(const Chunk *chunk) {
         }
         do_CONSTANT: {
             size_t read = 0;
-            uint64_t idx = read_uleb128_from(chunk->code + vm.ip, chunk->count - vm.ip, &read);
+            uint64_t idx = read_uleb128_from(chunk->code + vm.ip, (size_t)chunk->count - vm.ip, &read);
             vm.ip += read;
             Value v = get_const(chunk, idx);
             push_value(&vm, v);
             continue;
         }
         do_CALL: {
-            if (vm.ip >= chunk->count) return -1;
+            if (vm.ip >= (size_t)chunk->count) return -1;
             uint8_t am = chunk->code[vm.ip++];
             if (am == AM_CONST) {
                 size_t read=0;
-                uint64_t idx = read_uleb128_from(chunk->code + vm.ip, chunk->count - vm.ip, &read);
+                uint64_t idx = read_uleb128_from(chunk->code + vm.ip, (size_t)chunk->count - vm.ip, &read);
                 vm.ip += read;
-                if (vm.ip >= chunk->count) return -1;
+                if (vm.ip >= (size_t)chunk->count) return -1;
                 uint8_t argc = chunk->code[vm.ip++];
+                if (vm.sp < (int)argc) {
+                    fprintf(stderr, "stack underflow in CALL\n");
+                    return -1;
+                }
                 /* For test mode: support only native 'print' identified by string const "print" */
                 Value callee = get_const(chunk, idx);
                 if (IS_STRING(callee) && strcmp(AS_CSTRING(callee),"print")==0) {
@@ -187,20 +189,24 @@ static int vm_execute_simple(const Chunk *chunk) {
             case OP_NOP: break;
             case OP_CONSTANT: {
                 size_t read = 0;
-                uint64_t idx = read_uleb128_from(chunk->code + vm.ip, chunk->count - vm.ip, &read);
+                uint64_t idx = read_uleb128_from(chunk->code + vm.ip, (size_t)chunk->count - vm.ip, &read);
                 vm.ip += read;
                 Value v = get_const(chunk, idx);
                 push_value(&vm, v);
             } break;
             case OP_CALL: {
-                if (vm.ip >= chunk->count) return -1;
+                if (vm.ip >= (size_t)chunk->count) return -1;
                 uint8_t am = chunk->code[vm.ip++];
                 if (am == AM_CONST) {
                     size_t read = 0;
-                    uint64_t idx = read_uleb128_from(chunk->code + vm.ip, chunk->count - vm.ip, &read);
+                    uint64_t idx = read_uleb128_from(chunk->code + vm.ip, (size_t)chunk->count - vm.ip, &read);
                     vm.ip += read;
-                    if (vm.ip >= chunk->count) return -1;
+                    if (vm.ip >= (size_t)chunk->count) return -1;
                     uint8_t argc = chunk->code[vm.ip++];
+                    if (vm.sp < (int)argc) {
+                        fprintf(stderr, "stack underflow in CALL\n");
+                        return -1;
+                    }
                     Value callee = get_const(chunk, idx);
                     if (IS_STRING(callee) && strcmp(AS_CSTRING(callee),"print")==0) {
                         for (int i = (int)argc - 1; i >= 0; --i) {
