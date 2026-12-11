@@ -152,10 +152,12 @@ static void synchronize(Parser *p) {
     if (previous(p).type == TOKEN_SEMICOLON) return;
 
     switch (peek(p).type) {
+      case TOKEN_RIGHT_BRACE:
       case TOKEN_CLASS:
       case TOKEN_FUNC:
       case TOKEN_CONST:
       case TOKEN_LET:
+      case TOKEN_VAR:
       case TOKEN_FOR:
       case TOKEN_IF:
       case TOKEN_WHILE:
@@ -677,6 +679,7 @@ static Stmt *classDecl(Parser *p) {
 
   StmtList *methods = createStmtList();
   while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+    int prevCurrent = p->current;
     // Check for @context decorator
     Expr *contextCondition = NULL;
     if (match(p, 1, TOKEN_AT)) {
@@ -739,7 +742,21 @@ static Stmt *classDecl(Parser *p) {
     
     match(p, 1, TOKEN_FUNC); // optional func keyword
     Stmt *method = funcDecl(p, "method", isAsync, access, isStatic, isAbstract, contextCondition);
-    appendStmt(methods, method);
+    if (method) appendStmt(methods, method);
+    if (p->panicMode) {
+      p->panicMode = false;
+      while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p) &&
+             !check(p, TOKEN_FUNC) && !check(p, TOKEN_STATIC) &&
+             !check(p, TOKEN_PUBLIC) && !check(p, TOKEN_PRIVATE) &&
+             !check(p, TOKEN_PROTECTED) && !check(p, TOKEN_LET) &&
+             !check(p, TOKEN_VAR) && !check(p, TOKEN_CONST) &&
+             !check(p, TOKEN_OPERATOR)) {
+        advance(p);
+      }
+    }
+    if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+      advance(p);
+    }
   }
 
   consume(p, TOKEN_RIGHT_BRACE, "Expect '}'.");
@@ -758,6 +775,7 @@ static Stmt *interfaceDecl(Parser *p) {
     
     StmtList *methods = createStmtList();
     while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        int prevCurrent = p->current;
         // Interface methods are public abstract by default
         bool isAsync = false;
         if (match(p, 1, TOKEN_ASYNC)) isAsync = true;
@@ -765,7 +783,9 @@ static Stmt *interfaceDecl(Parser *p) {
         
         // Pass isAbstract = true to allow semicolon body
         Stmt *method = funcDecl(p, "method", isAsync, ACCESS_PUBLIC, false, true, NULL);
-        appendStmt(methods, method);
+        if (method) appendStmt(methods, method);
+        if (p->panicMode) synchronize(p);
+        if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) advance(p);
     }
     
     consume(p, TOKEN_RIGHT_BRACE, "Expect '}'.");
@@ -783,6 +803,7 @@ static Stmt *traitDecl(Parser *p) {
     
     StmtList *methods = createStmtList();
     while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        int prevCurrent = p->current;
         bool isAsync = false;
         if (match(p, 1, TOKEN_ASYNC)) isAsync = true;
         match(p, 1, TOKEN_FUNC);
@@ -796,7 +817,9 @@ static Stmt *traitDecl(Parser *p) {
         // if (isAbstract && match(TOKEN_SEMICOLON)) { ... } else { consume(TOKEN_LEFT_BRACE); body = block(); }
         // So passing `true` for isAbstract perfectly allows BOTH abstract and concrete methods!
         Stmt *method = funcDecl(p, "method", isAsync, ACCESS_PUBLIC, false, true, NULL);
-        appendStmt(methods, method);
+        if (method) appendStmt(methods, method);
+        if (p->panicMode) synchronize(p);
+        if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) advance(p);
     }
     
     consume(p, TOKEN_RIGHT_BRACE, "Expect '}'.");
@@ -1330,9 +1353,15 @@ static StmtList *block(Parser *p) {
   StmtList *statements = createStmtList();
 
   while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+    int prevCurrent = p->current;
     Stmt *decl = declaration(p);
-    if (decl) {
+    if (p->panicMode) {
+      synchronize(p);
+    } else if (decl) {
       appendStmt(statements, decl);
+    }
+    if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+      advance(p);
     }
   }
 
