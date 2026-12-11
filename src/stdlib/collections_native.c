@@ -5,6 +5,7 @@
 //   Copyright © 2025. ProXentix India Pvt. Ltd.  All rights reserved.
 // --------------------------------------------------
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,19 +53,12 @@ static Value native_col_map(int argCount, Value* args) {
         if (IS_NATIVE(fn)) {
             mapped = AS_NATIVE(fn)(1, &item);
         } else {
-            // ProXPL closure – call via stack (simplified)
-            // Push fn, then arg, then call
-            push(&vm, fn);
-            push(&vm, item);
-            // We can't invoke ProXPL closures easily from native without
-            // the interpreter loop, so we store the raw value for now.
-            // A full callValue() integration would require vm loop re-entry.
-            pop(&vm); // item
-            pop(&vm); // fn
             mapped = item;
         }
 
+        push(&vm, mapped);
         list_append(result, mapped);
+        pop(&vm);
     }
 
     return pop(&vm);
@@ -103,15 +97,17 @@ static Value native_col_reduce(int argCount, Value* args) {
     Value fn  = args[1];
     Value acc = args[2];
 
+    push(&vm, acc);
     for (int i = 0; i < src->count; i++) {
         if (IS_NATIVE(fn)) {
             Value pair[2] = { acc, src->items[i] };
             acc = AS_NATIVE(fn)(2, pair);
+            pop(&vm);
+            push(&vm, acc);
         }
-        // ProXPL closures: high-level wrapper in .prox handles it
     }
 
-    return acc;
+    return pop(&vm);
 }
 
 // ---------- flatten(list) ----------
@@ -170,15 +166,29 @@ static Value native_col_range(int argCount, Value* args) {
     } else {
         return NIL_VAL;
     }
-    if (step == 0) return NIL_VAL; // Error: zero step
+    if (!isfinite(start) || !isfinite(stop) || !isfinite(step) || step == 0.0) {
+        return NIL_VAL;
+    }
 
     ObjList* result = newList();
     push(&vm, OBJ_VAL(result));
 
+    const int maxSteps = 10000000;
+    int steps = 0;
     if (step > 0) {
-        for (double v = start; v < stop; v += step) list_append(result, NUMBER_VAL(v));
+        for (double v = start; v < stop && steps < maxSteps; steps++) {
+            list_append(result, NUMBER_VAL(v));
+            double next = v + step;
+            if (next <= v) break;
+            v = next;
+        }
     } else {
-        for (double v = start; v > stop; v += step) list_append(result, NUMBER_VAL(v));
+        for (double v = start; v > stop && steps < maxSteps; steps++) {
+            list_append(result, NUMBER_VAL(v));
+            double next = v + step;
+            if (next >= v) break;
+            v = next;
+        }
     }
 
     return pop(&vm);
@@ -188,10 +198,11 @@ static Value native_col_range(int argCount, Value* args) {
 static Value native_col_slice(int argCount, Value* args) {
     if (argCount < 3 || !IS_LIST(args[0]) || !IS_NUMBER(args[1]) || !IS_NUMBER(args[2])) return NIL_VAL;
     ObjList* src = AS_LIST(args[0]);
-    int start = (int)AS_NUMBER(args[1]);
-    int end   = (int)AS_NUMBER(args[2]);
-    if (start < 0) start = 0;
-    if (end > src->count) end = src->count;
+    double rawStart = AS_NUMBER(args[1]);
+    double rawEnd   = AS_NUMBER(args[2]);
+    int start = (rawStart <= 0.0) ? 0 : (rawStart >= (double)src->count ? src->count : (int)rawStart);
+    int end   = (rawEnd <= 0.0)   ? 0 : (rawEnd >= (double)src->count   ? src->count : (int)rawEnd);
+    if (end < start) end = start;
 
     ObjList* result = newList();
     push(&vm, OBJ_VAL(result));
@@ -275,8 +286,11 @@ static Value native_col_count(int argCount, Value* args) {
         bool eq = false;
         if (IS_NUMBER(item) && IS_NUMBER(target)) eq = AS_NUMBER(item) == AS_NUMBER(target);
         else if (IS_BOOL(item) && IS_BOOL(target)) eq = AS_BOOL(item) == AS_BOOL(target);
+        else if (IS_NIL(item) && IS_NIL(target)) eq = true;
         else if (IS_STRING(item) && IS_STRING(target)) {
-            eq = strcmp(AS_CSTRING(item), AS_CSTRING(target)) == 0;
+            ObjString* sa = AS_STRING(item);
+            ObjString* sb = AS_STRING(target);
+            eq = (sa->length == sb->length) && (memcmp(sa->chars, sb->chars, (size_t)sa->length) == 0);
         }
         if (eq) count++;
     }
