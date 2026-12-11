@@ -9,6 +9,10 @@
  * Native C implementation of type conversion functions
  */
 
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,12 +28,15 @@ static Value native_to_int(int argCount, Value* args) {
     if (argCount < 1) return NUMBER_VAL(0);
     
     if (IS_NUMBER(args[0])) {
-        // Cast to int then back to double to truncate decimals
-        return NUMBER_VAL((double)(int)AS_NUMBER(args[0]));
+        double d = AS_NUMBER(args[0]);
+        if (!isfinite(d)) return NUMBER_VAL(0);
+        return NUMBER_VAL(trunc(d));
     } else if (IS_STRING(args[0])) {
         const char* str = AS_CSTRING(args[0]);
-        char* endptr;
-        long value = strtol(str, &endptr, 10);
+        char* endptr = NULL;
+        errno = 0;
+        long long value = strtoll(str, &endptr, 10);
+        if (endptr == str || errno == ERANGE) return NUMBER_VAL(0);
         return NUMBER_VAL((double)value);
     } else if (IS_BOOL(args[0])) {
         return NUMBER_VAL(AS_BOOL(args[0]) ? 1.0 : 0.0);
@@ -46,7 +53,10 @@ static Value native_to_float(int argCount, Value* args) {
         return args[0];
     } else if (IS_STRING(args[0])) {
         const char* str = AS_CSTRING(args[0]);
-        double value = strtod(str, NULL);
+        char* endptr = NULL;
+        errno = 0;
+        double value = strtod(str, &endptr);
+        if (endptr == str || errno == ERANGE) return NUMBER_VAL(0.0);
         return NUMBER_VAL(value);
     } else if (IS_BOOL(args[0])) {
         return NUMBER_VAL(AS_BOOL(args[0]) ? 1.0 : 0.0);
@@ -63,9 +73,9 @@ static Value native_to_string(int argCount, Value* args) {
     
     if (IS_NUMBER(args[0])) {
         double num = AS_NUMBER(args[0]);
-        if (num == (int64_t)num) {
+        if (isfinite(num) && num >= (double)INT64_MIN && num < 9223372036854775808.0 &&
+            num == (double)(int64_t)num) {
             int64_t n = (int64_t)num;
-            // Use snprintf to safely handle all integer values including INT64_MIN
             snprintf(buffer, sizeof(buffer), "%lld", (long long)n);
             return OBJ_VAL(copyString(buffer, (int)strlen(buffer)));
         } else {
@@ -107,7 +117,11 @@ static Value native_to_hex(int argCount, Value* args) {
         return OBJ_VAL(copyString("0x0", 3));
     }
     
-    int value = (int)AS_NUMBER(args[0]);
+    double d = AS_NUMBER(args[0]);
+    uint32_t value = 0;
+    if (isfinite(d) && d >= (double)INT64_MIN && d < 9223372036854775808.0) {
+        value = (uint32_t)(int64_t)d;
+    }
     char buffer[32];
     snprintf(buffer, sizeof(buffer), "0x%x", value);
     
@@ -120,24 +134,27 @@ static Value native_to_bin(int argCount, Value* args) {
         return OBJ_VAL(copyString("0b0", 3));
     }
     
-    int value = (int)AS_NUMBER(args[0]);
+    double d = AS_NUMBER(args[0]);
+    uint32_t uval = 0;
+    if (isfinite(d) && d >= (double)INT64_MIN && d < 9223372036854775808.0) {
+        uval = (uint32_t)(int64_t)d;
+    }
     char buffer[66] = "0b"; 
     int pos = 2;
     
-    if (value == 0) {
+    if (uval == 0) {
         buffer[pos++] = '0';
     } else {
         int bits[32];
         int count = 0;
-        unsigned int uval = (unsigned int)value;
         
         while (uval > 0 && count < 32) {
-            bits[count++] = uval % 2;
-            uval /= 2;
+            bits[count++] = (int)(uval & 1u);
+            uval >>= 1;
         }
         
         for (int i = count - 1; i >= 0; i--) {
-            buffer[pos++] = '0' + bits[i];
+            buffer[pos++] = (char)('0' + bits[i]);
         }
     }
     
@@ -152,11 +169,11 @@ static Value native_char_at(int argCount, Value* args) {
     }
     
     ObjString* str = AS_STRING(args[0]);
-    int index = (int)AS_NUMBER(args[1]);
-    
-    if (index < 0 || index >= (int)str->length) {
+    double dIdx = AS_NUMBER(args[1]);
+    if (!isfinite(dIdx) || dIdx < 0.0 || dIdx >= (double)str->length) {
         return NULL_VAL;
     }
+    int index = (int)dIdx;
     
     char ch[2] = {str->chars[index], '\0'};
     return OBJ_VAL(copyString(ch, 1));
