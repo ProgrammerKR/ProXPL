@@ -201,18 +201,21 @@ class StringValidator {
             list_push(errors, { "field": field, "message": msg });
         }
 
-        // Email — must have exactly one '@' and a '.' after it
+        // Email — must have one '@' and a '.' after it in domain
         if (this._emailCheck) {
             let atPos = -1;
+            let atCount = 0;
             for (let i = 0; i < len(s); i = i + 1) {
                 if (substr(s, i, 1) == "@") {
                     atPos = i;
+                    atCount = atCount + 1;
                 }
             }
             let valid = false;
-            if (atPos > 0 && atPos < len(s) - 2) {
+            if (!contains(s, " ") && atCount == 1 && atPos > 0 && atPos < len(s) - 3) {
                 let domain = substr(s, atPos + 1, len(s) - atPos - 1);
-                if (contains(domain, ".")) {
+                let dotIdx = index_of(domain, ".", 0);
+                if (dotIdx > 0 && dotIdx < len(domain) - 1) {
                     valid = true;
                 }
             }
@@ -369,6 +372,12 @@ class NumberValidator {
         }
 
         let n = to_number(value);
+        if (n == null) {
+            let msg = this._customMsg != null ? this._customMsg :
+                "must be a valid number";
+            list_push(errors, { "field": field, "message": msg });
+            return;
+        }
 
         if (this._min != null && n < this._min) {
             let msg = this._customMsg != null ? this._customMsg :
@@ -689,17 +698,21 @@ class Validate {
     // Returns true if value looks like a valid email address.
     static func isEmail(value) {
         let s = to_string(value);
+        if (contains(s, " ")) return false;
         let atPos = -1;
+        let atCount = 0;
         for (let i = 0; i < len(s); i = i + 1) {
             if (substr(s, i, 1) == "@") {
                 atPos = i;
+                atCount = atCount + 1;
             }
         }
-        if (atPos <= 0 || atPos >= len(s) - 2) {
+        if (atCount != 1 || atPos <= 0 || atPos >= len(s) - 3) {
             return false;
         }
         let domain = substr(s, atPos + 1, len(s) - atPos - 1);
-        return contains(domain, ".");
+        let dotIdx = index_of(domain, ".", 0);
+        return dotIdx > 0 && dotIdx < len(domain) - 1;
     }
 
     // Returns true if value starts with http:// or https://.
@@ -717,22 +730,28 @@ class Validate {
     // Returns true if value is a whole number.
     static func isInteger(value) {
         let n = to_number(value);
+        if (n == null) return false;
         return floor(n) == n;
     }
 
     // Returns true if value is strictly greater than zero.
     static func isPositive(value) {
-        return to_number(value) > 0;
+        let n = to_number(value);
+        if (n == null) return false;
+        return n > 0;
     }
 
     // Returns true if value is strictly less than zero.
     static func isNegative(value) {
-        return to_number(value) < 0;
+        let n = to_number(value);
+        if (n == null) return false;
+        return n < 0;
     }
 
     // Returns true if minVal <= value <= maxVal.
     static func isInRange(value, minVal, maxVal) {
         let n = to_number(value);
+        if (n == null) return false;
         return n >= minVal && n <= maxVal;
     }
 
