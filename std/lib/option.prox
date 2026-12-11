@@ -24,7 +24,8 @@ class Option {
 
     func unwrap() {
         if (!this.hasValue) {
-            throw "Called unwrap on a None Option";
+            print("OptionError: Called unwrap on a None Option");
+            return null;
         }
         return this.value;
     }
