@@ -149,124 +149,127 @@ void freeSwitchCaseList(SwitchCaseList *list) {
 
 // --- Expression Creation Functions ---
 
-Expr *createBinaryExpr(Expr *left, const char *op, Expr *right, int line,
-                       int column) {
+static Expr *allocExpr(ExprType type, int line, int column) {
   Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_BINARY;
+  memset(expr, 0, sizeof(Expr));
+  expr->type = type;
   expr->line = line;
   expr->column = column;
+  expr->inferredType.kind = TYPE_UNKNOWN;
+  return expr;
+}
+
+static Stmt *allocStmt(StmtType type, int line, int column) {
+  Stmt *stmt = ALLOCATE(Stmt, 1);
+  memset(stmt, 0, sizeof(Stmt));
+  stmt->type = type;
+  stmt->line = line;
+  stmt->column = column;
+  return stmt;
+}
+
+static void freeTypeInfoFields(TypeInfo *type) {
+  if (!type) return;
+  if (type->name) {
+    free(type->name);
+    type->name = NULL;
+  }
+  if (type->returnType) {
+    freeTypeInfoFields(type->returnType);
+    free(type->returnType);
+    type->returnType = NULL;
+  }
+  if (type->paramTypes) {
+    for (int i = 0; i < type->paramCount; i++) {
+      freeTypeInfoFields(&type->paramTypes[i]);
+    }
+    free(type->paramTypes);
+    type->paramTypes = NULL;
+  }
+}
+
+Expr *createBinaryExpr(Expr *left, const char *op, Expr *right, int line,
+                       int column) {
+  Expr *expr = allocExpr(EXPR_BINARY, line, column);
   expr->as.binary.left = left;
-  expr->as.binary.operator = strdup(op);
+  expr->as.binary.operator = op ? strdup(op) : NULL;
   expr->as.binary.right = right;
   return expr;
 }
 
 Expr *createUnaryExpr(const char *op, Expr *right, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_UNARY;
-  expr->line = line;
-  expr->column = column;
-  expr->as.unary.operator = strdup(op);
+  Expr *expr = allocExpr(EXPR_UNARY, line, column);
+  expr->as.unary.operator = op ? strdup(op) : NULL;
   expr->as.unary.right = right;
   return expr;
 }
 
 Expr *createLiteralExpr(Value value, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_LITERAL;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_LITERAL, line, column);
   expr->as.literal.value = value;
   return expr;
 }
 
 Expr *createGroupingExpr(Expr *expression, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_GROUPING;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_GROUPING, line, column);
   expr->as.grouping.expression = expression;
   return expr;
 }
 
 Expr *createVariableExpr(const char *name, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_VARIABLE;
-  expr->line = line;
-  expr->column = column;
-  expr->as.variable.name = strdup(name);
+  Expr *expr = allocExpr(EXPR_VARIABLE, line, column);
+  expr->as.variable.name = name ? strdup(name) : NULL;
   return expr;
 }
 
 Expr *createAssignExpr(const char *name, Expr *value, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_ASSIGN;
-  expr->line = line;
-  expr->column = column;
-  expr->as.assign.name = strdup(name);
+  Expr *expr = allocExpr(EXPR_ASSIGN, line, column);
+  expr->as.assign.name = name ? strdup(name) : NULL;
   expr->as.assign.value = value;
   return expr;
 }
 
 Expr *createLogicalExpr(Expr *left, const char *op, Expr *right, int line,
                         int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_LOGICAL;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_LOGICAL, line, column);
   expr->as.logical.left = left;
-  expr->as.logical.operator = strdup(op);
+  expr->as.logical.operator = op ? strdup(op) : NULL;
   expr->as.logical.right = right;
   return expr;
 }
 
 Expr *createCallExpr(Expr *callee, ExprList *arguments, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_CALL;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_CALL, line, column);
   expr->as.call.callee = callee;
   expr->as.call.arguments = arguments;
   return expr;
 }
 
 Expr *createGetExpr(Expr *object, const char *name, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_GET;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_GET, line, column);
   expr->as.get.object = object;
-  expr->as.get.name = strdup(name);
+  expr->as.get.name = name ? strdup(name) : NULL;
   return expr;
 }
 
 Expr *createSetExpr(Expr *object, const char *name, Expr *value, int line,
                     int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_SET;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_SET, line, column);
   expr->as.set.object = object;
-  expr->as.set.name = strdup(name);
+  expr->as.set.name = name ? strdup(name) : NULL;
   expr->as.set.value = value;
   return expr;
 }
 
 Expr *createIndexExpr(Expr *target, Expr *index, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_INDEX;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_INDEX, line, column);
   expr->as.index.target = target;
   expr->as.index.index = index;
   return expr;
 }
 
 Expr *createSetIndexExpr(Expr *target, Expr *index, Expr *value, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_SET_INDEX;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_SET_INDEX, line, column);
   expr->as.set_index.target = target;
   expr->as.set_index.index = index;
   expr->as.set_index.value = value;
@@ -274,31 +277,20 @@ Expr *createSetIndexExpr(Expr *target, Expr *index, Expr *value, int line, int c
 }
 
 Expr *createListExpr(ExprList *elements, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_LIST;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_LIST, line, column);
   expr->as.list.elements = elements;
-  expr->inferredType.kind = TYPE_UNKNOWN;
-  expr->inferredType.name = NULL;
   return expr;
 }
 
 Expr *createDictionaryExpr(DictPairList *pairs, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_DICTIONARY;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_DICTIONARY, line, column);
   expr->as.dictionary.pairs = pairs;
   return expr;
 }
 
 Expr *createTernaryExpr(Expr *cond, Expr *true_br, Expr *false_br, int line,
                         int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_TERNARY;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_TERNARY, line, column);
   expr->as.ternary.condition = cond;
   expr->as.ternary.true_branch = true_br;
   expr->as.ternary.false_branch = false_br;
@@ -307,112 +299,75 @@ Expr *createTernaryExpr(Expr *cond, Expr *true_br, Expr *false_br, int line,
 
 Expr *createLambdaExpr(StringList *params, StmtList *body, int line,
                        int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_LAMBDA;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_LAMBDA, line, column);
   expr->as.lambda.params = params;
   expr->as.lambda.body = body;
   return expr;
 }
 
 Expr *createAwaitExpr(Expr *expression, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_AWAIT;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_AWAIT, line, column);
   expr->as.await_expr.expression = expression;
   return expr;
 }
 
 Expr *createThisExpr(int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_THIS;
-  expr->line = line;
-  expr->column = column;
-  return expr;
+  return allocExpr(EXPR_THIS, line, column);
 }
 
 Expr *createSuperExpr(const char *method, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_SUPER;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_SUPER, line, column);
   expr->as.super_expr.method = method ? strdup(method) : NULL;
   return expr;
 }
 
 Expr *createNewExpr(Expr *clazz, ExprList *args, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_NEW;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_NEW, line, column);
   expr->as.new_expr.clazz = clazz;
   expr->as.new_expr.args = args;
   return expr;
 }
 
 Expr *createSanitizeExpr(Expr *value, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_SANITIZE;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_SANITIZE, line, column);
   expr->as.sanitize.value = value;
   return expr;
 }
 
 Expr *createCryptoExpr(Expr *val, bool isEncrypt, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_CRYPTO;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_CRYPTO, line, column);
   expr->as.crypto.value = val;
   expr->as.crypto.isEncrypt = isEncrypt;
   return expr;
 }
 
 Expr *createUnwrapExpr(Expr *expression, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_UNWRAP;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_UNWRAP, line, column);
   expr->as.unwrap.expression = expression;
   return expr;
 }
 
 Expr *createTemplateLiteralExpr(ExprList *parts, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_TEMPLATE_LITERAL;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_TEMPLATE_LITERAL, line, column);
   expr->as.template_literal.parts = parts;
   return expr;
 }
 
 Expr *createComptimeExpr(StmtList *body, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_COMPTIME;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_COMPTIME, line, column);
   expr->as.comptime_expr.body = body;
   return expr;
 }
 
 Expr *createActorSendExpr(Expr *receiver, Expr *message, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_ACTOR_SEND;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_ACTOR_SEND, line, column);
   expr->as.actor_send.receiver = receiver;
   expr->as.actor_send.message = message;
   return expr;
 }
 
 Expr *createActorRequestExpr(Expr *receiver, Expr *message, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
-  expr->type = EXPR_ACTOR_REQUEST;
-  expr->line = line;
-  expr->column = column;
+  Expr *expr = allocExpr(EXPR_ACTOR_REQUEST, line, column);
   expr->as.actor_request.receiver = receiver;
   expr->as.actor_request.message = message;
   return expr;
@@ -421,65 +376,48 @@ Expr *createActorRequestExpr(Expr *receiver, Expr *message, int line, int column
 // --- Statement Creation Functions ---
 
 Stmt *createExpressionStmt(Expr *expression, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_EXPRESSION;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_EXPRESSION, line, column);
   stmt->as.expression.expression = expression;
   return stmt;
 }
 
 Stmt *createVarDeclStmt(const char *name, Expr *init, bool is_const, bool isTemporal, int ttl, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_VAR_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.var_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_VAR_DECL, line, column);
+  stmt->as.var_decl.name = name ? strdup(name) : NULL;
   stmt->as.var_decl.initializer = init;
   stmt->as.var_decl.is_const = is_const;
   stmt->as.var_decl.type = (TypeInfo){TYPE_UNKNOWN, NULL, NULL, NULL, 0, false, NULL};
   stmt->as.var_decl.isTemporal = isTemporal;
   stmt->as.var_decl.ttl = ttl;
+  stmt->as.var_decl.isStatic = false;
   return stmt;
 }
 
 Stmt *createTypeAliasDeclStmt(const char *name, TypeInfo targetType, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_TYPE_ALIAS;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.type_alias.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_TYPE_ALIAS, line, column);
+  stmt->as.type_alias.name = name ? strdup(name) : NULL;
   stmt->as.type_alias.targetType = targetType;
   return stmt;
 }
 
 Stmt *createTraitDeclStmt(const char *name, StmtList *methods, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_TRAIT_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.trait_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_TRAIT_DECL, line, column);
+  stmt->as.trait_decl.name = name ? strdup(name) : NULL;
   stmt->as.trait_decl.methods = methods;
   return stmt;
 }
 
 Stmt *createActorDeclStmt(const char *name, StmtList *fields, StmtList *receives, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_ACTOR_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.actor_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_ACTOR_DECL, line, column);
+  stmt->as.actor_decl.name = name ? strdup(name) : NULL;
   stmt->as.actor_decl.fields = fields;
   stmt->as.actor_decl.receives = receives;
   return stmt;
 }
 
 Stmt *createReceiveStmt(const char *messageType, const char *messageVar, StmtList *body, TypeInfo returnType, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_RECEIVE;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.receive_stmt.messageType = strdup(messageType);
+  Stmt *stmt = allocStmt(STMT_RECEIVE, line, column);
+  stmt->as.receive_stmt.messageType = messageType ? strdup(messageType) : NULL;
   stmt->as.receive_stmt.messageVar = messageVar ? strdup(messageVar) : NULL;
   stmt->as.receive_stmt.body = body;
   stmt->as.receive_stmt.returnType = returnType;
@@ -488,11 +426,8 @@ Stmt *createReceiveStmt(const char *messageType, const char *messageVar, StmtLis
 
 Stmt *createFuncDeclStmt(const char *name, StringList *params, StmtList *body,
                          bool isAsync, AccessLevel access, bool isStatic, bool isAbstract, Expr *contextCondition, StringList *genericParams, StringList *genericBounds, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_FUNC_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.func_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_FUNC_DECL, line, column);
+  stmt->as.func_decl.name = name ? strdup(name) : NULL;
   stmt->as.func_decl.params = params;
   stmt->as.func_decl.body = body;
   stmt->as.func_decl.isAsync = isAsync; 
@@ -508,11 +443,8 @@ Stmt *createFuncDeclStmt(const char *name, StringList *params, StmtList *body,
 
 Stmt *createClassDeclStmt(const char *name, Expr *super,
                           StringList *interfaces, StmtList *methods, StringList *genericParams, StringList *genericBounds, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_CLASS_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.class_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_CLASS_DECL, line, column);
+  stmt->as.class_decl.name = name ? strdup(name) : NULL;
   stmt->as.class_decl.superclass = super;
   stmt->as.class_decl.interfaces = interfaces;
   stmt->as.class_decl.methods = methods;
@@ -522,30 +454,21 @@ Stmt *createClassDeclStmt(const char *name, Expr *super,
 }
 
 Stmt *createInterfaceDeclStmt(const char *name, StmtList *methods, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_INTERFACE_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.interface_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_INTERFACE_DECL, line, column);
+  stmt->as.interface_decl.name = name ? strdup(name) : NULL;
   stmt->as.interface_decl.methods = methods;
   return stmt;
 }
 
 Stmt *createUseDeclStmt(StringList *modules, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_USE_DECL;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_USE_DECL, line, column);
   stmt->as.use_decl.modules = modules;
   return stmt;
 }
 
 Stmt *createIfStmt(Expr *cond, Stmt *then_br, Stmt *else_br, int line,
                    int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_IF;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_IF, line, column);
   stmt->as.if_stmt.condition = cond;
   stmt->as.if_stmt.then_branch = then_br;
   stmt->as.if_stmt.else_branch = else_br;
@@ -553,10 +476,7 @@ Stmt *createIfStmt(Expr *cond, Stmt *then_br, Stmt *else_br, int line,
 }
 
 Stmt *createWhileStmt(Expr *cond, Stmt *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_WHILE;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_WHILE, line, column);
   stmt->as.while_stmt.condition = cond;
   stmt->as.while_stmt.body = body;
   return stmt;
@@ -564,10 +484,7 @@ Stmt *createWhileStmt(Expr *cond, Stmt *body, int line, int column) {
 
 Stmt *createForStmt(Stmt *init, Expr *cond, Expr *incr, Stmt *body, int line,
                     int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_FOR;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_FOR, line, column);
   stmt->as.for_stmt.initializer = init;
   stmt->as.for_stmt.condition = cond;
   stmt->as.for_stmt.increment = incr;
@@ -576,45 +493,28 @@ Stmt *createForStmt(Stmt *init, Expr *cond, Expr *incr, Stmt *body, int line,
 }
 
 Stmt *createReturnStmt(Expr *value, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_RETURN;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_RETURN, line, column);
   stmt->as.return_stmt.value = value;
   return stmt;
 }
 
 Stmt *createBlockStmt(StmtList *statements, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_BLOCK;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_BLOCK, line, column);
   stmt->as.block.statements = statements;
   return stmt;
 }
 
 Stmt *createBreakStmt(int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_BREAK;
-  stmt->line = line;
-  stmt->column = column;
-  return stmt;
+  return allocStmt(STMT_BREAK, line, column);
 }
 
 Stmt *createContinueStmt(int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_CONTINUE;
-  stmt->line = line;
-  stmt->column = column;
-  return stmt;
+  return allocStmt(STMT_CONTINUE, line, column);
 }
 
 Stmt *createSwitchStmt(Expr *value, SwitchCaseList *cases, StmtList *def,
                        int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_SWITCH;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_SWITCH, line, column);
   stmt->as.switch_stmt.value = value;
   stmt->as.switch_stmt.cases = cases;
   stmt->as.switch_stmt.default_case = def;
@@ -624,65 +524,47 @@ Stmt *createSwitchStmt(Expr *value, SwitchCaseList *cases, StmtList *def,
 Stmt *createTryCatchStmt(StmtList *try_blk, const char *catch_var,
                          StmtList *catch_blk, StmtList *finally_blk, int line,
                          int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_TRY_CATCH;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_TRY_CATCH, line, column);
   stmt->as.try_catch.try_block = try_blk;
-  stmt->as.try_catch.catch_var = strdup(catch_var);
+  stmt->as.try_catch.catch_var = catch_var ? strdup(catch_var) : NULL;
   stmt->as.try_catch.catch_block = catch_blk;
   stmt->as.try_catch.finally_block = finally_blk;
   return stmt;
 }
 
 Stmt *createPrintStmt(Expr *expression, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_PRINT;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_PRINT, line, column);
   stmt->as.print.expression = expression;
   return stmt;
 }
 
 Stmt *createExternDeclStmt(const char *libPath, const char *symName, const char *name, StringList *params, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_EXTERN_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.extern_decl.libraryPath = strdup(libPath);
-  stmt->as.extern_decl.symbolName = strdup(symName);
-  stmt->as.extern_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_EXTERN_DECL, line, column);
+  stmt->as.extern_decl.libraryPath = libPath ? strdup(libPath) : NULL;
+  stmt->as.extern_decl.symbolName = symName ? strdup(symName) : NULL;
+  stmt->as.extern_decl.name = name ? strdup(name) : NULL;
   stmt->as.extern_decl.params = params;
   return stmt;
 }
 
 Stmt *createIntentDeclStmt(const char *name, StringList *params, TypeInfo returnType, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_INTENT_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.intent_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_INTENT_DECL, line, column);
+  stmt->as.intent_decl.name = name ? strdup(name) : NULL;
   stmt->as.intent_decl.params = params;
   stmt->as.intent_decl.returnType = returnType;
   return stmt;
 }
 
 Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_RESOLVER_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.resolver_decl.name = strdup(name);
-  stmt->as.resolver_decl.targetIntent = strdup(targetIntent);
+  Stmt *stmt = allocStmt(STMT_RESOLVER_DECL, line, column);
+  stmt->as.resolver_decl.name = name ? strdup(name) : NULL;
+  stmt->as.resolver_decl.targetIntent = targetIntent ? strdup(targetIntent) : NULL;
   stmt->as.resolver_decl.body = body;
   return stmt;
 }
 
 Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_RESILIENT;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_RESILIENT, line, column);
   stmt->as.resilient.body = body;
   stmt->as.resilient.strategy = strategy ? strdup(strategy) : NULL;
   stmt->as.resilient.retryCount = retryCount;
@@ -691,167 +573,122 @@ Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, 
 }
 
 Stmt *createPolicyDeclStmt(const char *policyName, const char *target, StmtList *rules, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_POLICY_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.policy_decl.policyName = strdup(policyName);
-  stmt->as.policy_decl.target = strdup(target);
+  Stmt *stmt = allocStmt(STMT_POLICY_DECL, line, column);
+  stmt->as.policy_decl.policyName = policyName ? strdup(policyName) : NULL;
+  stmt->as.policy_decl.target = target ? strdup(target) : NULL;
   stmt->as.policy_decl.rules = rules;
   return stmt;
 }
 
 Stmt *createNodeDeclStmt(const char *name, StringList *capabilities, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_NODE_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.node_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_NODE_DECL, line, column);
+  stmt->as.node_decl.name = name ? strdup(name) : NULL;
   stmt->as.node_decl.capabilities = capabilities;
   return stmt;
 }
 
 Stmt *createDistributedDeclStmt(const char *name, StmtList *fields, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_DISTRIBUTED_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.distributed_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_DISTRIBUTED_DECL, line, column);
+  stmt->as.distributed_decl.name = name ? strdup(name) : NULL;
   stmt->as.distributed_decl.fields = fields;
   return stmt;
 }
 
 Stmt *createModelDeclStmt(const char *name, const char *architecture, StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_MODEL_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.model_decl.name = strdup(name);
-  if(architecture) stmt->as.model_decl.architecture = strdup(architecture);
-  else stmt->as.model_decl.architecture = NULL;
+  Stmt *stmt = allocStmt(STMT_MODEL_DECL, line, column);
+  stmt->as.model_decl.name = name ? strdup(name) : NULL;
+  stmt->as.model_decl.architecture = architecture ? strdup(architecture) : NULL;
   stmt->as.model_decl.body = body;
   return stmt;
 }
 
 Stmt *createQuantumBlockStmt(StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_QUANTUM_BLOCK;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_QUANTUM_BLOCK, line, column);
   stmt->as.quantum_block.body = body;
   return stmt;
 }
 
 Stmt *createGPUBlockStmt(const char *kernelName, StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_GPU_BLOCK;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_GPU_BLOCK, line, column);
   stmt->as.gpu_block.kernelName = kernelName ? strdup(kernelName) : NULL;
   stmt->as.gpu_block.body = body;
   return stmt;
 }
 
 Stmt *createVerifyStmt(const char *identityName, StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_VERIFY;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.verify_stmt.identityName = strdup(identityName);
+  Stmt *stmt = allocStmt(STMT_VERIFY, line, column);
+  stmt->as.verify_stmt.identityName = identityName ? strdup(identityName) : NULL;
   stmt->as.verify_stmt.body = body;
   return stmt;
 }
 Stmt *createTensorDeclStmt(const char *name, const char *dataType, int *dims, int dimCount, Expr *initializer, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_TENSOR_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.tensor_decl.name = strdup(name);
-  stmt->as.tensor_decl.dataType = strdup(dataType);
-  stmt->as.tensor_decl.dimCount = dimCount;
-  stmt->as.tensor_decl.dims = ALLOCATE(int, dimCount);
-  memcpy(stmt->as.tensor_decl.dims, dims, sizeof(int) * dimCount);
+  Stmt *stmt = allocStmt(STMT_TENSOR_DECL, line, column);
+  stmt->as.tensor_decl.name = name ? strdup(name) : NULL;
+  stmt->as.tensor_decl.dataType = dataType ? strdup(dataType) : NULL;
+  stmt->as.tensor_decl.dimCount = (dimCount > 0 && dims != NULL) ? dimCount : 0;
+  if (stmt->as.tensor_decl.dimCount > 0) {
+    stmt->as.tensor_decl.dims = ALLOCATE(int, stmt->as.tensor_decl.dimCount);
+    memcpy(stmt->as.tensor_decl.dims, dims, sizeof(int) * (size_t)stmt->as.tensor_decl.dimCount);
+  } else {
+    stmt->as.tensor_decl.dims = NULL;
+  }
   stmt->as.tensor_decl.initializer = initializer;
   return stmt;
 }
 
 Stmt *createContextDeclStmt(const char *name, StmtList *layers, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_CONTEXT_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.context_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_CONTEXT_DECL, line, column);
+  stmt->as.context_decl.name = name ? strdup(name) : NULL;
   stmt->as.context_decl.layers = layers;
   return stmt;
 }
 
 Stmt *createLayerDeclStmt(const char *name, StmtList *methods, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_LAYER_DECL;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.layer_decl.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_LAYER_DECL, line, column);
+  stmt->as.layer_decl.name = name ? strdup(name) : NULL;
   stmt->as.layer_decl.methods = methods;
   return stmt;
 }
 
 Stmt *createActivateStmt(Expr *contextExpr, StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_ACTIVATE;
-  stmt->line = line;
-  stmt->column = column;
+  Stmt *stmt = allocStmt(STMT_ACTIVATE, line, column);
   stmt->as.activate_stmt.contextExpr = contextExpr;
   stmt->as.activate_stmt.body = body;
   return stmt;
 }
 
 Stmt *createUIAppStmt(const char *name, StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_UI_APP;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.ui_app.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_UI_APP, line, column);
+  stmt->as.ui_app.name = name ? strdup(name) : NULL;
   stmt->as.ui_app.body = body;
   return stmt;
 }
 
 Stmt *createUIWindowStmt(const char *name, StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_UI_WINDOW;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.ui_window.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_UI_WINDOW, line, column);
+  stmt->as.ui_window.name = name ? strdup(name) : NULL;
   stmt->as.ui_window.body = body;
   return stmt;
 }
 
 Stmt *createUIComponentStmt(const char *tag, DictPairList *props, StmtList *children, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_UI_COMPONENT;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.ui_component.tag = strdup(tag);
+  Stmt *stmt = allocStmt(STMT_UI_COMPONENT, line, column);
+  stmt->as.ui_component.tag = tag ? strdup(tag) : NULL;
   stmt->as.ui_component.props = props;
   stmt->as.ui_component.children = children;
   return stmt;
 }
 
 Stmt *createUIStateStmt(const char *name, Expr *initializer, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_UI_STATE;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.ui_state.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_UI_STATE, line, column);
+  stmt->as.ui_state.name = name ? strdup(name) : NULL;
   stmt->as.ui_state.initializer = initializer;
   return stmt;
 }
 
 Stmt *createUIActionStmt(const char *name, StmtList *body, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
-  stmt->type = STMT_UI_ACTION;
-  stmt->line = line;
-  stmt->column = column;
-  stmt->as.ui_action.name = strdup(name);
+  Stmt *stmt = allocStmt(STMT_UI_ACTION, line, column);
+  stmt->as.ui_action.name = name ? strdup(name) : NULL;
   stmt->as.ui_action.body = body;
   return stmt;
 }
@@ -965,6 +802,7 @@ void freeExpr(Expr *expr) {
     break;
   }
 
+  freeTypeInfoFields(&expr->inferredType);
   FREE(Expr, expr);
 }
 
@@ -975,7 +813,7 @@ void freeStmt(Stmt *stmt) {
   switch (stmt->type) {
   case STMT_TYPE_ALIAS:
     free(stmt->as.type_alias.name);
-    if (stmt->as.type_alias.targetType.name) free(stmt->as.type_alias.targetType.name);
+    freeTypeInfoFields(&stmt->as.type_alias.targetType);
     break;
   case STMT_TRAIT_DECL:
     free(stmt->as.trait_decl.name);
@@ -990,7 +828,7 @@ void freeStmt(Stmt *stmt) {
     free(stmt->as.receive_stmt.messageType);
     if(stmt->as.receive_stmt.messageVar) free(stmt->as.receive_stmt.messageVar);
     if(stmt->as.receive_stmt.body) freeStmtList(stmt->as.receive_stmt.body);
-    if(stmt->as.receive_stmt.returnType.name) free(stmt->as.receive_stmt.returnType.name);
+    freeTypeInfoFields(&stmt->as.receive_stmt.returnType);
     break;
   case STMT_EXPRESSION:
     freeExpr(stmt->as.expression.expression);
@@ -998,17 +836,7 @@ void freeStmt(Stmt *stmt) {
   case STMT_VAR_DECL:
     free(stmt->as.var_decl.name);
     freeExpr(stmt->as.var_decl.initializer);
-    if (stmt->as.var_decl.type.name) free(stmt->as.var_decl.type.name);
-    if (stmt->as.var_decl.type.returnType != NULL) {
-        if (stmt->as.var_decl.type.returnType->name) free(stmt->as.var_decl.type.returnType->name);
-        free(stmt->as.var_decl.type.returnType);
-    }
-    if (stmt->as.var_decl.type.paramTypes) {
-        for (int i = 0; i < stmt->as.var_decl.type.paramCount; i++) {
-            if (stmt->as.var_decl.type.paramTypes[i].name) free(stmt->as.var_decl.type.paramTypes[i].name);
-        }
-        free(stmt->as.var_decl.type.paramTypes);
-    }
+    freeTypeInfoFields(&stmt->as.var_decl.type);
     break;
   case STMT_FUNC_DECL:
     free(stmt->as.func_decl.name);
@@ -1017,17 +845,7 @@ void freeStmt(Stmt *stmt) {
     if (stmt->as.func_decl.contextCondition) freeExpr(stmt->as.func_decl.contextCondition);
     if (stmt->as.func_decl.genericParams) freeStringList(stmt->as.func_decl.genericParams);
     if (stmt->as.func_decl.genericBounds) freeStringList(stmt->as.func_decl.genericBounds);
-    if (stmt->as.func_decl.returnType.name) free(stmt->as.func_decl.returnType.name);
-    if (stmt->as.func_decl.returnType.returnType != NULL) {
-        if (stmt->as.func_decl.returnType.returnType->name) free(stmt->as.func_decl.returnType.returnType->name);
-        free(stmt->as.func_decl.returnType.returnType);
-    }
-    if (stmt->as.func_decl.returnType.paramTypes) {
-        for (int i = 0; i < stmt->as.func_decl.returnType.paramCount; i++) {
-            if (stmt->as.func_decl.returnType.paramTypes[i].name) free(stmt->as.func_decl.returnType.paramTypes[i].name);
-        }
-        free(stmt->as.func_decl.returnType.paramTypes);
-    }
+    freeTypeInfoFields(&stmt->as.func_decl.returnType);
     break;
   case STMT_CLASS_DECL:
     free(stmt->as.class_decl.name);
@@ -1092,8 +910,7 @@ void freeStmt(Stmt *stmt) {
   case STMT_INTENT_DECL:
     free(stmt->as.intent_decl.name);
     freeStringList(stmt->as.intent_decl.params);
-    // free returnType if it has allocated name? TypeInfo struct has char* name.
-    if (stmt->as.intent_decl.returnType.name) free(stmt->as.intent_decl.returnType.name);
+    freeTypeInfoFields(&stmt->as.intent_decl.returnType);
     break;
   case STMT_RESOLVER_DECL:
     free(stmt->as.resolver_decl.name);
@@ -1137,7 +954,9 @@ void freeStmt(Stmt *stmt) {
   case STMT_TENSOR_DECL:
     free(stmt->as.tensor_decl.name);
     free(stmt->as.tensor_decl.dataType);
-    if(stmt->as.tensor_decl.dims) free(stmt->as.tensor_decl.dims);
+    if (stmt->as.tensor_decl.dims) {
+      FREE_ARRAY(int, stmt->as.tensor_decl.dims, stmt->as.tensor_decl.dimCount);
+    }
     freeExpr(stmt->as.tensor_decl.initializer);
     break;
   case STMT_CONTEXT_DECL:
