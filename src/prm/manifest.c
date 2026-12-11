@@ -27,15 +27,18 @@ static void parseLine(char* line, Manifest* manifest) {
     char key[64];
     char value[256];
     
-    // Remove newline
-    char* newline = strchr(line, '\n');
-    if (newline) *newline = '\0';
+    // Remove newline / CR
+    line[strcspn(line, "\r\n")] = '\0';
     
     // Skip comments and basic blocks without data
     if (line[0] == '#' || line[0] == '\0' || strchr(line, '{') || strchr(line, '}')) return;
     
     // Parse: key: "value"
     if (sscanf(line, " %63[^:] : \"%255[^\"]\"", key, value) == 2) {
+        size_t klen = strlen(key);
+        while (klen > 0 && (key[klen - 1] == ' ' || key[klen - 1] == '\t')) {
+            key[--klen] = '\0';
+        }
         if (strcmp(key, "name") == 0) {
             strncpy(manifest->name, value, MAX_NAME_LEN - 1);
             manifest->name[MAX_NAME_LEN - 1] = '\0';
@@ -72,6 +75,12 @@ bool prm_load_manifest(Manifest* manifest) {
 }
 
 void prm_init(const char* name) {
+    if (!name || name[0] == '\0' || strlen(name) >= MAX_NAME_LEN ||
+        strstr(name, "..") != NULL || strpbrk(name, "/\\\"\r\n") != NULL) {
+        fprintf(stderr, "Error: Invalid project name '%s'.\n", name ? name : "(null)");
+        return;
+    }
+
     if (MKDIR(name) != 0) {
         printf("Note: Directory '%s' might already exist.\n", name);
     }
@@ -174,8 +183,13 @@ void prm_init_cache() {
 }
 
 bool prm_is_cached(const char* artifactName) {
-    char path[256];
-    snprintf(path, sizeof(path), ".pxcache/%s", artifactName);
+    if (!artifactName || artifactName[0] == '\0' ||
+        strstr(artifactName, "..") != NULL || strpbrk(artifactName, "/\\") != NULL) {
+        return false;
+    }
+    char path[512];
+    int n = snprintf(path, sizeof(path), ".pxcache/%s", artifactName);
+    if (n < 0 || n >= (int)sizeof(path)) return false;
     FILE* f = fopen(path, "r");
     if (f) {
         fclose(f);
@@ -189,14 +203,16 @@ bool prm_load_manifest_auto(Manifest* manifest, const char* hintName) {
     if (prm_load_manifest(manifest)) return true;
 
     // 2. Try hint directory (e.g. if user just did 'prm init project' and is still in parent)
-    if (hintName) {
-        char path[512];
-        snprintf(path, sizeof(path), "%s/project.pxcf", hintName);
-        FILE* f = fopen(path, "r");
-        if (f) {
-            fclose(f);
-            if (CHDIR(hintName) == 0) {
-                return prm_load_manifest(manifest);
+    if (hintName && hintName[0] != '\0' && strstr(hintName, "..") == NULL) {
+        char path[MAX_PATH_LEN + 32];
+        int n = snprintf(path, sizeof(path), "%s/project.pxcf", hintName);
+        if (n > 0 && n < (int)sizeof(path)) {
+            FILE* f = fopen(path, "r");
+            if (f) {
+                fclose(f);
+                if (CHDIR(hintName) == 0) {
+                    return prm_load_manifest(manifest);
+                }
             }
         }
     }
