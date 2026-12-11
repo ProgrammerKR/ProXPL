@@ -83,7 +83,10 @@ void MD5_Init(MD5_CTX *context) {
   context.
  */
 void MD5_Update(MD5_CTX *context, const unsigned char *input, size_t inputLen) {
-  unsigned int i, index, partLen;
+  size_t i;
+  unsigned int index, partLen;
+
+  if (!context || !input || inputLen == 0) return;
 
   /* Compute number of bytes mod 64 */
   index = (unsigned int)((context->count[0] >> 3) & 0x3F);
@@ -92,7 +95,7 @@ void MD5_Update(MD5_CTX *context, const unsigned char *input, size_t inputLen) {
   if ((context->count[0] += ((uint32_t)inputLen << 3))
    < ((uint32_t)inputLen << 3))
  context->count[1]++;
-  context->count[1] += ((uint32_t)inputLen >> 29);
+  context->count[1] += (uint32_t)(inputLen >> 29);
 
   partLen = 64 - index;
 
@@ -102,7 +105,7 @@ void MD5_Update(MD5_CTX *context, const unsigned char *input, size_t inputLen) {
  memcpy((unsigned char *)&context->buffer[index], (unsigned char *)input, partLen);
  MD5Transform (context->state, context->buffer);
 
- for (i = partLen; i + 63 < inputLen; i += 64)
+ for (i = partLen; inputLen >= 64 && i <= inputLen - 64; i += 64)
    MD5Transform (context->state, &input[i]);
 
  index = 0;
