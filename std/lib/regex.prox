@@ -33,12 +33,20 @@ class Regex {
     func replaceAll(str, replacement) {
         let s = to_string(str);
         let repl = to_string(replacement);
-        
-        while (contains(s, this.pattern)) {
-            s = replace(s, this.pattern, repl);
+        let patLen = len(this.pattern);
+        if (patLen == 0) return s;
+
+        let result = "";
+        let pos = 0;
+        while (pos <= len(s) - patLen) {
+            let rel = index_of(s, this.pattern, pos);
+            if (rel == -1) break;
+            if (rel > pos) result = result + substr(s, pos, rel - pos);
+            result = result + repl;
+            pos = rel + patLen;
         }
-        
-        return s;
+        if (pos < len(s)) result = result + substr(s, pos);
+        return result;
     }
     
     func split(str) {
@@ -51,7 +59,19 @@ class Pattern {
     // Email validation (simplified)
     static func isEmail(str) {
         let s = to_string(str);
-        return contains(s, "@") and contains(s, ".");
+        if (contains(s, " ")) return false;
+        let atPos = -1;
+        let atCount = 0;
+        for (let i = 0; i < len(s); i = i + 1) {
+            if (substr(s, i, 1) == "@") {
+                atPos = i;
+                atCount = atCount + 1;
+            }
+        }
+        if (atCount != 1 or atPos <= 0 or atPos >= len(s) - 3) return false;
+        let domain = substr(s, atPos + 1);
+        let dotIdx = index_of(domain, ".", 0);
+        return dotIdx > 0 and dotIdx < len(domain) - 1;
     }
     
     // URL validation (simplified)
@@ -66,8 +86,13 @@ class Pattern {
         if (len(parts) != 4) return false;
         
         for (let i = 0; i < 4; i = i + 1) {
-            let num = to_int(parts[i]);
-            if (num < 0 or num > 255) return false;
+            let p = parts[i];
+            if (len(p) == 0 or len(p) > 3) return false;
+            for (let j = 0; j < len(p); j = j + 1) {
+                if (!contains("0123456789", substr(p, j, 1))) return false;
+            }
+            let num = to_int(p);
+            if (num == null or num < 0 or num > 255) return false;
         }
         
         return true;
@@ -190,14 +215,16 @@ class Pattern {
                 current = current + ch;
             } else {
                 if (len(current) > 0) {
-                    list_push(numbers, to_number(current));
+                    let parsed = to_number(current);
+                    if (parsed != null) list_push(numbers, parsed);
                     current = "";
                 }
             }
         }
         
         if (len(current) > 0) {
-            list_push(numbers, to_number(current));
+            let parsed = to_number(current);
+            if (parsed != null) list_push(numbers, parsed);
         }
         
         return numbers;
@@ -276,7 +303,9 @@ class TextUtils {
         let s = to_string(str);
         let suf = suffix != null ? to_string(suffix) : "...";
         
+        if (maxLen <= 0) return "";
         if (len(s) <= maxLen) return s;
+        if (maxLen <= len(suf)) return substr(suf, 0, maxLen);
         
         return substr(s, 0, maxLen - len(suf)) + suf;
     }
