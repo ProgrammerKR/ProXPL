@@ -9,13 +9,15 @@
  * Handles REPL mode, file execution, and PRM (Package Manager) commands
  */
 
-#include "chunk.h"
+#include "bytecode.h"
 #include "common.h"
 #include "compiler.h"
 #include "debug.h"
 #include "parser.h"
 #include "scanner.h"
 #include "vm.h"
+
+void registerStdLib(VM *vm);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,13 +44,11 @@ static void repl(VM *vm) {
       break;
     }
 
-    // Check for exit command
-    if (strcmp(line, "exit\n") == 0) {
+    // Check for exit command (CRLF/LF normalized)
+    line[strcspn(line, "\r\n")] = 0;
+    if (strcmp(line, "exit") == 0) {
       break;
     }
-
-    // Remove newline
-    line[strcspn(line, "\n")] = 0;
 
     // Skip empty lines
     if (strlen(line) == 0)
@@ -58,11 +58,25 @@ static void repl(VM *vm) {
     Scanner scanner;
     initScanner(&scanner, line);
 
-    // Collect tokens
-    Token tokens[256];
+    int cap = 256;
+    Token *tokens = (Token *)malloc(sizeof(Token) * (size_t)cap);
+    if (!tokens) {
+      fprintf(stderr, "Out of memory\n");
+      continue;
+    }
     int tokenCount = 0;
 
     for (;;) {
+      if (tokenCount >= cap) {
+        int newCap = cap * 2;
+        Token *grown = (Token *)realloc(tokens, sizeof(Token) * (size_t)newCap);
+        if (!grown) {
+          fprintf(stderr, "Out of memory\n");
+          break;
+        }
+        tokens = grown;
+        cap = newCap;
+      }
       Token token = scanToken(&scanner);
       tokens[tokenCount++] = token;
 
@@ -73,22 +87,21 @@ static void repl(VM *vm) {
 
       if (token.type == TOKEN_EOF)
         break;
-      if (tokenCount >= 256) {
-        fprintf(stderr, "Error: Too many tokens\n");
-        break;
-      }
     }
 
-    if (tokens[tokenCount - 1].type == TOKEN_ERROR) {
+    if (tokenCount == 0 || tokens[tokenCount - 1].type != TOKEN_EOF) {
+      free(tokens);
       continue;
     }
 
     // Parse
     Parser parser;
-    initParser(&parser, tokens, tokenCount);
+    initParser(&parser, tokens, tokenCount, line);
     StmtList *statements = parse(&parser);
+    free(tokens);
 
     if (statements == NULL || statements->count == 0) {
+      if (statements) freeStmtList(statements);
       continue;
     }
 
@@ -107,8 +120,17 @@ static char *readFile(const char *path) {
     return NULL;
   }
 
-  fseek(file, 0L, SEEK_END);
-  size_t fileSize = ftell(file);
+  if (fseek(file, 0L, SEEK_END) != 0) {
+    fclose(file);
+    return NULL;
+  }
+  long ftellSize = ftell(file);
+  if (ftellSize < 0) {
+    fprintf(stderr, "Could not determine size of file \"%s\".\n", path);
+    fclose(file);
+    return NULL;
+  }
+  size_t fileSize = (size_t)ftellSize;
   rewind(file);
 
   char *buffer = (char *)malloc(fileSize + 1);
@@ -142,35 +164,49 @@ static void runFile(VM *vm, const char *path) {
   Scanner scanner;
   initScanner(&scanner, source);
 
-  Token tokens[4096];
+  int cap = 256;
+  Token *tokens = (Token *)malloc(sizeof(Token) * (size_t)cap);
+  if (!tokens) {
+    free(source);
+    exit(74);
+  }
   int tokenCount = 0;
 
   for (;;) {
+    if (tokenCount >= cap) {
+      int newCap = cap * 2;
+      Token *grown = (Token *)realloc(tokens, sizeof(Token) * (size_t)newCap);
+      if (!grown) {
+        free(tokens);
+        free(source);
+        exit(74);
+      }
+      tokens = grown;
+      cap = newCap;
+    }
     Token token = scanToken(&scanner);
     tokens[tokenCount++] = token;
 
     if (token.type == TOKEN_ERROR) {
       fprintf(stderr, "Error at line %d: %.*s\n", token.line, token.length,
               token.start);
+      free(tokens);
       free(source);
       exit(65);
     }
 
     if (token.type == TOKEN_EOF)
       break;
-    if (tokenCount >= 4096) {
-      fprintf(stderr, "Error: Too many tokens\n");
-      free(source);
-      exit(65);
-    }
   }
 
   // Parse
   Parser parser;
-  initParser(&parser, tokens, tokenCount);
+  initParser(&parser, tokens, tokenCount, source);
   StmtList *statements = parse(&parser);
+  free(tokens);
 
   if (statements == NULL || statements->count == 0) {
+    if (statements) freeStmtList(statements);
     free(source);
     exit(65);
   }
