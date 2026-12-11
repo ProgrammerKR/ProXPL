@@ -120,8 +120,9 @@ public:
     }
 
     void emitModule(IRModule* module) {
+        if (!module) return;
         for (int i = 0; i < module->funcCount; i++) {
-            emitFunction(module->functions[i]);
+            if (module->functions[i]) emitFunction(module->functions[i]);
         }
 
         // Add Optimization passes
@@ -144,11 +145,13 @@ public:
     }
 
     void emitFunction(IRFunction* func) {
+        if (!func || !func->blocks || func->blockCount <= 0) return;
         // All functions return Value (Int64)
         llvm::FunctionType *FT = llvm::FunctionType::get(Builder->getInt64Ty(), std::vector<llvm::Type*>(), false);
-        llvm::Function *F = llvm::Function::Create(FT, llvm::Function::ExternalLinkage, func->name, ModuleOb.get());
+        llvm::Function *F = llvm::Function::Create(FT, llvm::Function::ExternalLinkage, func->name ? func->name : "anon", ModuleOb.get());
 
         ssaValues.clear();
+        ssaValues.resize(static_cast<size_t>((func->nextSsaVal > 0 ? func->nextSsaVal : 0) + 16), nullptr);
         blockMap.clear();
 
         // Pass 1: Create all blocks
@@ -246,21 +249,11 @@ public:
              }
              Builder->CreateCall(Free, {MemToFree});
              // Return NIL/Undef (caller shouldn't see this)
-             Builder->CreateRet(llvm::ConstantInt::get(*Context, llvm::APInt(64, 0x7ffc000000000001, false))); // NIL
+             Builder->CreateRet(llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_NULL), false))); // NIL
 
              // Resume Path: Actual function body
-             // Remap entry block to ResumeBB for subsequent instructions? 
-             // Ideally we should have injected this logic BEFORE the first block's instructions.
-             // But we are in `emitFunction` before iterating blocks.
-             // The loop below `for (int i=0; ...)` visits blocks.
-             // We need to jump from ResumeBB to the first logic block.
              Builder->SetInsertPoint(ResumeBB);
              Builder->CreateBr(blockMap[func->blocks[0]]); 
-             
-             // BUT wait, `blocks[0]` was already mapped to a BasicBlock.
-             // That block is empty right now (instructions will be added in Pass 2).
-             // Does `blocks[0]` have predecessors?
-             // If we jump to it from ResumeBB, it's fine.
         }
 
         // Pass 2: Emit instructions (except Phi operands)
@@ -280,15 +273,17 @@ public:
         for (int i = 0; i < func->blockCount; i++) {
             IRInstruction* instr = func->blocks[i]->first;
             while (instr) {
-                if (instr->opcode == IR_OP_PHI) {
+                if (instr->opcode == IR_OP_PHI && instr->result >= 0 &&
+                    static_cast<size_t>(instr->result) < ssaValues.size() && ssaValues[instr->result]) {
                     llvm::PHINode* phi = llvm::cast<llvm::PHINode>(ssaValues[instr->result]);
-                    for (int k = 0; k < instr->operandCount; k += 2) {
+                    for (int k = 0; k + 1 < instr->operandCount; k += 2) {
                         llvm::Value* val = getOperand(instr->operands[k]);
                         if (!val) {
-                            uint64_t nilVal = 0x7ffc000000000001;
-                            val = llvm::ConstantInt::get(*Context, llvm::APInt(64, nilVal, false));
+                            val = llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_NULL), false));
                         }
-                        llvm::BasicBlock* incomingBB = blockMap[instr->operands[k+1].as.block];
+                        llvm::BasicBlock* incomingBB = (instr->operands[k + 1].type == OPERAND_BLOCK)
+                            ? blockMap[instr->operands[k + 1].as.block]
+                            : nullptr;
                         if (val && incomingBB) {
                             phi->addIncoming(val, incomingBB);
                         }
@@ -298,21 +293,19 @@ public:
             }
         }
 
-        // Generate return 0 if block is unterminated (fallback)
-         if (!F->back().getTerminator()) {
-             Builder->SetInsertPoint(&F->back());
-             if (func->isAsync) {
-                 // For async, falling off end means task complete with NIL
-                 // TODO: Mark task complete in runtime?
-                 // coro.end
-                 llvm::Function* FCoroEnd = ModuleOb->getFunction("llvm.coro.end");
-                 Builder->CreateCall(FCoroEnd, {llvm::ConstantPointerNull::get(Builder->getPtrTy()), Builder->getInt1(0)});
-                 Builder->CreateUnreachable(); // Should not return normally from here in coro structure
-             } else {
-                 uint64_t nilVal = 0x7ffc000000000001; 
-                 Builder->CreateRet(llvm::ConstantInt::get(*Context, llvm::APInt(64, nilVal, false)));
-             }
-         }
+        // Ensure every basic block in the function has a valid terminator
+        for (llvm::BasicBlock& bb : *F) {
+            if (!bb.getTerminator()) {
+                Builder->SetInsertPoint(&bb);
+                if (func->isAsync) {
+                    llvm::Function* FCoroEnd = ModuleOb->getFunction("llvm.coro.end");
+                    Builder->CreateCall(FCoroEnd, {llvm::ConstantPointerNull::get(Builder->getPtrTy()), Builder->getInt1(0)});
+                    Builder->CreateUnreachable();
+                } else {
+                    Builder->CreateRet(llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_NULL), false)));
+                }
+            }
+        }
 
         // Verify function
         std::string err;
@@ -324,48 +317,64 @@ public:
     }
 
     void emitInstruction(IRInstruction* instr, llvm::Value* CoroHdl = nullptr) {
+        if (!instr) return;
         if (instr->result >= 0 && instr->result >= (int)ssaValues.size()) {
-            ssaValues.resize(instr->result + 256, nullptr);
+            ssaValues.resize(static_cast<size_t>(instr->result) + 256, nullptr);
         }
-        switch (instr->opcode) {
-            case IR_OP_CONST: {
-                llvm::Value* v = nullptr;
-                if (IS_NUMBER(instr->operands[0].as.constant)) {
-                    // Just a double encoded as int64
-                    double num = AS_NUMBER(instr->operands[0].as.constant);
-                    uint64_t bits;
-                    memcpy(&bits, &num, sizeof(double));
-                    v = llvm::ConstantInt::get(*Context, llvm::APInt(64, bits, false));
-                } else if (IS_STRING(instr->operands[0].as.constant)) {
-                    // Define global string constant
-                    ObjString* strObj = AS_STRING(instr->operands[0].as.constant);
-                    llvm::Constant *StrConstant = llvm::ConstantDataArray::getString(*Context, strObj->chars);
-                    llvm::GlobalVariable *ValidStr = new llvm::GlobalVariable(*ModuleOb, StrConstant->getType(), true,
-                        llvm::GlobalValue::PrivateLinkage, StrConstant, ".str");
-                    
-                    // Call runtime to create ObjString
-                    llvm::Function *AllocFunc = ModuleOb->getFunction("prox_rt_const_string");
-                    llvm::Value* Zero = Builder->getInt32(0);
-                    llvm::Value* Args[] = { Zero, Zero };
-                    // GEP to get pointer to char array
-                    llvm::Value* StrPtr = Builder->CreateInBoundsGEP(StrConstant->getType(), ValidStr, Args);
-                    
-                    v = Builder->CreateCall(AllocFunc, {
-                        StrPtr,
-                        Builder->getInt32(strObj->length)
-                    }, "strObj");
-                }
+        auto setResult = [&](llvm::Value* v) {
+            if (instr->result >= 0 && static_cast<size_t>(instr->result) < ssaValues.size()) {
                 ssaValues[instr->result] = v;
+            }
+        };
+        auto nilConst = [&]() -> llvm::Value* {
+            return llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_NULL), false));
+        };
+        switch (instr->opcode) {
+            case IR_OP_NOP:
+                break;
+            case IR_OP_CONST: {
+                llvm::Value* v = nilConst();
+                if (instr->operandCount >= 1) {
+                    Value c = instr->operands[0].as.constant;
+                    if (IS_NUMBER(c)) {
+                        double num = AS_NUMBER(c);
+                        uint64_t bits;
+                        memcpy(&bits, &num, sizeof(double));
+                        v = llvm::ConstantInt::get(*Context, llvm::APInt(64, bits, false));
+                    } else if (IS_BOOL(c)) {
+                        v = llvm::ConstantInt::get(*Context, llvm::APInt(64, AS_BOOL(c) ? (QNAN | TAG_TRUE) : (QNAN | TAG_FALSE), false));
+                    } else if (IS_NIL(c)) {
+                        v = nilConst();
+                    } else if (IS_STRING(c)) {
+                        ObjString* strObj = AS_STRING(c);
+                        llvm::Constant *StrConstant = llvm::ConstantDataArray::getString(*Context, strObj->chars);
+                        llvm::GlobalVariable *ValidStr = new llvm::GlobalVariable(*ModuleOb, StrConstant->getType(), true,
+                            llvm::GlobalValue::PrivateLinkage, StrConstant, ".str");
+                        
+                        llvm::Function *AllocFunc = ModuleOb->getFunction("prox_rt_const_string");
+                        llvm::Value* Zero = Builder->getInt32(0);
+                        llvm::Value* Args[] = { Zero, Zero };
+                        llvm::Value* StrPtr = Builder->CreateInBoundsGEP(StrConstant->getType(), ValidStr, Args);
+                        
+                        v = Builder->CreateCall(AllocFunc, {
+                            StrPtr,
+                            Builder->getInt32(strObj->length)
+                        }, "strObj");
+                    }
+                }
+                setResult(v);
                 break;
             }
             case IR_OP_ADD:
             case IR_OP_SUB:
             case IR_OP_MUL:
             case IR_OP_DIV: {
+                if (instr->operandCount < 2) { setResult(nilConst()); break; }
                 llvm::Value* L = getOperand(instr->operands[0]);
                 llvm::Value* R = getOperand(instr->operands[1]);
+                if (!L) L = nilConst();
+                if (!R) R = nilConst();
                 if (instr->type == IR_TYPE_INT || instr->type == IR_TYPE_FLOAT) {
-                    // Type Specialization: Native raw LLVM math
                     llvm::Value* LF = Builder->CreateBitCast(L, Builder->getDoubleTy(), "l_cast");
                     llvm::Value* RF = Builder->CreateBitCast(R, Builder->getDoubleTy(), "r_cast");
                     llvm::Value* ResF = nullptr;
@@ -373,9 +382,8 @@ public:
                     else if (instr->opcode == IR_OP_SUB) ResF = Builder->CreateFSub(LF, RF, "fsub");
                     else if (instr->opcode == IR_OP_MUL) ResF = Builder->CreateFMul(LF, RF, "fmul");
                     else if (instr->opcode == IR_OP_DIV) ResF = Builder->CreateFDiv(LF, RF, "fdiv");
-                    ssaValues[instr->result] = Builder->CreateBitCast(ResF, Builder->getInt64Ty(), "res_cast");
+                    setResult(Builder->CreateBitCast(ResF, Builder->getInt64Ty(), "res_cast"));
                 } else {
-                    // NaN-Boxing fallback (Hybrid Mode)
                     const char* fname = "prox_rt_add";
                     if (instr->opcode == IR_OP_SUB) fname = "prox_rt_sub";
                     else if (instr->opcode == IR_OP_MUL) fname = "prox_rt_mul";
@@ -386,63 +394,110 @@ public:
                         llvm::FunctionType* OpType = llvm::FunctionType::get(Builder->getInt64Ty(), {Builder->getInt64Ty(), Builder->getInt64Ty()}, false);
                         OpFunc = llvm::Function::Create(OpType, llvm::Function::ExternalLinkage, fname, ModuleOb.get());
                     }
-                    ssaValues[instr->result] = Builder->CreateCall(OpFunc, {L, R}, "optmp");
+                    setResult(Builder->CreateCall(OpFunc, {L, R}, "optmp"));
                 }
+                break;
+            }
+            case IR_OP_NEG: {
+                llvm::Value* R = (instr->operandCount >= 1) ? getOperand(instr->operands[0]) : nullptr;
+                if (!R) { setResult(nilConst()); break; }
+                llvm::Value* RF = Builder->CreateBitCast(R, Builder->getDoubleTy(), "neg_cast");
+                llvm::Value* Neg = Builder->CreateFNeg(RF, "fneg");
+                setResult(Builder->CreateBitCast(Neg, Builder->getInt64Ty(), "neg_box"));
+                break;
+            }
+            case IR_OP_NOT: {
+                llvm::Value* R = (instr->operandCount >= 1) ? getOperand(instr->operands[0]) : nullptr;
+                if (!R) { setResult(llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_TRUE), false))); break; }
+                llvm::Value* isFalse = Builder->CreateICmpEQ(R, llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_FALSE), false)));
+                llvm::Value* isNil = Builder->CreateICmpEQ(R, nilConst());
+                llvm::Value* isFalsy = Builder->CreateOr(isFalse, isNil, "is_falsy");
+                llvm::Value* tVal = llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_TRUE), false));
+                llvm::Value* fVal = llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_FALSE), false));
+                setResult(Builder->CreateSelect(isFalsy, tVal, fVal, "not_res"));
+                break;
+            }
+            case IR_OP_CMP_LT:
+            case IR_OP_CMP_GT:
+            case IR_OP_CMP_EQ: {
+                if (instr->operandCount < 2) { setResult(nilConst()); break; }
+                llvm::Value* L = getOperand(instr->operands[0]);
+                llvm::Value* R = getOperand(instr->operands[1]);
+                if (!L || !R) { setResult(llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_FALSE), false))); break; }
+                llvm::Value* cmp = nullptr;
+                if (instr->opcode == IR_OP_CMP_EQ) {
+                    cmp = Builder->CreateICmpEQ(L, R, "cmpeq");
+                } else {
+                    llvm::Value* LF = Builder->CreateBitCast(L, Builder->getDoubleTy(), "cmpl");
+                    llvm::Value* RF = Builder->CreateBitCast(R, Builder->getDoubleTy(), "cmpr");
+                    cmp = (instr->opcode == IR_OP_CMP_LT)
+                        ? Builder->CreateFCmpOLT(LF, RF, "cmplt")
+                        : Builder->CreateFCmpOGT(LF, RF, "cmpgt");
+                }
+                llvm::Value* tVal = llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_TRUE), false));
+                llvm::Value* fVal = llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_FALSE), false));
+                setResult(Builder->CreateSelect(cmp, tVal, fVal, "cmp_box"));
                 break;
             }
             case IR_OP_ALLOCA: {
                 if (!instr->escapes) {
-                    // Stack allocation (Escape Analysis proved it doesn't escape)
                     llvm::Value* stackAlloc = Builder->CreateAlloca(Builder->getInt64Ty(), nullptr, "stack_obj");
-                    // We need to pack this pointer into a NaN-boxed Value (OBJ_VAL)
-                    // For simplicity in this LLVM prototype, we just bitcast the pointer to i64 and set the OBJ bits
                     llvm::Value* ptrAsInt = Builder->CreatePtrToInt(stackAlloc, Builder->getInt64Ty());
-                    
-                    // SIGN_BIT | QNAN = 0xFFF8000000000000
-                    llvm::Value* objTag = llvm::ConstantInt::get(*Context, llvm::APInt(64, 0xFFF8000000000000, false));
-                    ssaValues[instr->result] = Builder->CreateOr(ptrAsInt, objTag, "boxed_stack_obj");
+                    llvm::Value* objTag = llvm::ConstantInt::get(*Context, llvm::APInt(64, (SIGN_BIT | QNAN), false));
+                    setResult(Builder->CreateOr(ptrAsInt, objTag, "boxed_stack_obj"));
                 } else {
-                    // Heap allocation (Fallback)
                     llvm::Function *AllocFunc = ModuleOb->getFunction("prox_rt_allocate");
                     if (!AllocFunc) {
                         llvm::FunctionType* AllocType = llvm::FunctionType::get(Builder->getInt64Ty(), {}, false);
                         AllocFunc = llvm::Function::Create(AllocType, llvm::Function::ExternalLinkage, "prox_rt_allocate", ModuleOb.get());
                     }
-                    ssaValues[instr->result] = Builder->CreateCall(AllocFunc, {}, "heap_obj");
+                    setResult(Builder->CreateCall(AllocFunc, {}, "heap_obj"));
+                }
+                break;
+            }
+            case IR_OP_LOAD_VAR: {
+                llvm::Value* Slot = (instr->operandCount >= 1) ? getOperand(instr->operands[0]) : nullptr;
+                if (!Slot) { setResult(nilConst()); break; }
+                llvm::Value* clearMask = llvm::ConstantInt::get(*Context, llvm::APInt(64, ~(SIGN_BIT | QNAN), false));
+                llvm::Value* rawAddr = Builder->CreateAnd(Slot, clearMask, "raw_ptr_int");
+                llvm::Value* Ptr = Builder->CreateIntToPtr(rawAddr, Builder->getPtrTy(), "slot_ptr");
+                setResult(Builder->CreateLoad(Builder->getInt64Ty(), Ptr, "loadtmp"));
+                break;
+            }
+            case IR_OP_STORE_VAR: {
+                if (instr->operandCount >= 2) {
+                    llvm::Value* Slot = getOperand(instr->operands[0]);
+                    llvm::Value* Val = getOperand(instr->operands[1]);
+                    if (Slot && Val) {
+                        llvm::Value* clearMask = llvm::ConstantInt::get(*Context, llvm::APInt(64, ~(SIGN_BIT | QNAN), false));
+                        llvm::Value* rawAddr = Builder->CreateAnd(Slot, clearMask, "raw_ptr_int");
+                        llvm::Value* Ptr = Builder->CreateIntToPtr(rawAddr, Builder->getPtrTy(), "slot_ptr");
+                        Builder->CreateStore(Val, Ptr);
+                    }
                 }
                 break;
             }
             
             case IR_OP_AWAIT: {
+                if (instr->operandCount < 1) { setResult(nilConst()); break; }
                 llvm::Value* TaskToAwait = getOperand(instr->operands[0]);
+                if (!TaskToAwait) TaskToAwait = nilConst();
 
                 if (!CoroHdl) {
-                    // Sync await (e.g. in main)
-                    // Call prox_rt_run_and_wait(TaskToAwait)
                     llvm::Function* FRunWait = ModuleOb->getFunction("prox_rt_run_and_wait");
                     if (FRunWait) {
-                        ssaValues[instr->result] = Builder->CreateCall(FRunWait, {TaskToAwait}, "await_res");
+                        setResult(Builder->CreateCall(FRunWait, {TaskToAwait}, "await_res"));
+                    } else {
+                        setResult(nilConst());
                     }
                     return;
                 }
                 
-                // We need to:
-                // 1. Check if task is done? (Runtime optimization)
-                // 2. If not, suspend. 
-                // 3. Register callback or put in scheduler? 
-                
-                // For simplicity: Always suspend, let scheduler check status.
-                // Call runtime to register await: prox_rt_await(CoroHdl, TaskToAwait)
-                // BUT we don't have prox_rt_await declared yet.
-                // And await should return the result of the task.
-                
-                // Call runtime to register await
                 llvm::Function* FAwait = ModuleOb->getFunction("prox_rt_await");
                 if (FAwait) {
                     Builder->CreateCall(FAwait, {TaskToAwait});
                 }
                 
-                // For now, emit llvm.coro.suspend.
                 llvm::Function* FCoroSuspend = ModuleOb->getFunction("llvm.coro.suspend");
                 llvm::Value* SuspendResult = Builder->CreateCall(FCoroSuspend, {
                     llvm::ConstantTokenNone::get(*Context), 
@@ -457,64 +512,52 @@ public:
                 SI->addCase(Builder->getInt8(0), ResumeBB);
                 SI->addCase(Builder->getInt8(1), CleanupBB);
                 
-                // Suspend: Return (back to scheduler)
                 Builder->SetInsertPoint(SuspendBB);
-                // What to return? For await, we don't return a new task, we just yield control.
-                // We should return something to the caller (scheduler).
-                // Usually void or boolean. 
-                // But our function signature returns Value (Int64).
-                // Return NIL/Placeholder.
-                Builder->CreateRet(llvm::ConstantInt::get(*Context, llvm::APInt(64, 0x7ffc000000000001, false))); // NIL
+                Builder->CreateRet(nilConst());
 
-                // Cleanup
                 Builder->SetInsertPoint(CleanupBB);
-                 // ... free ...
-                 llvm::Function* FCoroFree = ModuleOb->getFunction("llvm.coro.free");
-                 (void)FCoroFree;
-                 // We need ID for free... complex to propagate ID everywhere.
-                 // For skeleton, trap.
-                 Builder->CreateUnreachable();
+                Builder->CreateUnreachable();
 
-                // Resume
                 Builder->SetInsertPoint(ResumeBB);
-                // Return value of await?
-                // Assume runtime put result in a special slot or registers?
-                // For now, return TaskToAwait (dummy result) or NIL.
-                ssaValues[instr->result] = TaskToAwait; 
+                setResult(TaskToAwait); 
                 break;
             }
 
             case IR_OP_JUMP: {
-                Builder->CreateBr(blockMap[instr->operands[0].as.block]);
+                if (instr->operandCount >= 1 && instr->operands[0].type == OPERAND_BLOCK &&
+                    blockMap[instr->operands[0].as.block]) {
+                    Builder->CreateBr(blockMap[instr->operands[0].as.block]);
+                }
                 break;
             }
             case IR_OP_JUMP_IF: {
-                llvm::Value* Cond = getOperand(instr->operands[0]);
-                llvm::BasicBlock* Then = blockMap[instr->operands[1].as.block];
-                llvm::BasicBlock* Else = blockMap[instr->operands[2].as.block];
-                
-                // Temporary: Treat 0 as false
-                 if (Cond) {
-                    llvm::Value* boolCond = Builder->CreateICmpNE(Cond, llvm::ConstantInt::get(*Context, llvm::APInt(64, 0)), "ifcond");
-                    Builder->CreateCondBr(boolCond, Then, Else);
-                 }
+                if (instr->operandCount >= 3 &&
+                    instr->operands[1].type == OPERAND_BLOCK &&
+                    instr->operands[2].type == OPERAND_BLOCK) {
+                    llvm::Value* Cond = getOperand(instr->operands[0]);
+                    llvm::BasicBlock* Then = blockMap[instr->operands[1].as.block];
+                    llvm::BasicBlock* Else = blockMap[instr->operands[2].as.block];
+                    if (Cond && Then && Else) {
+                        llvm::Value* notZero = Builder->CreateICmpNE(Cond, llvm::ConstantInt::get(*Context, llvm::APInt(64, 0)), "nz");
+                        llvm::Value* notFalse = Builder->CreateICmpNE(Cond, llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_FALSE), false)), "nf");
+                        llvm::Value* notNil = Builder->CreateICmpNE(Cond, nilConst(), "nn");
+                        llvm::Value* truthy = Builder->CreateAnd(notZero, Builder->CreateAnd(notFalse, notNil), "ifcond");
+                        Builder->CreateCondBr(truthy, Then, Else);
+                    }
+                }
                 break;
             }
             case IR_OP_PHI: {
-                ssaValues[instr->result] = Builder->CreatePHI(Builder->getInt64Ty(), instr->operandCount / 2, "phitmp");
+                setResult(Builder->CreatePHI(Builder->getInt64Ty(), instr->operandCount / 2, "phitmp"));
                 break;
             }
             case IR_OP_RETURN: {
-                llvm::Value* V = getOperand(instr->operands[0]);
+                llvm::Value* V = (instr->operandCount > 0) ? getOperand(instr->operands[0]) : nullptr;
                 if (!V) {
-                   uint64_t nilVal = 0x7ffc000000000001; 
-                   V = llvm::ConstantInt::get(*Context, llvm::APInt(64, nilVal, false));
+                   V = nilConst();
                 }
                 
                 if (CoroHdl) {
-                    // Async return: Mark task as complete with value V
-                    // prox_rt_resolve_task(CurrentTask, V) ??
-                    // For now, just end.
                     llvm::Function* FCoroEnd = ModuleOb->getFunction("llvm.coro.end");
                     Builder->CreateCall(FCoroEnd, {llvm::ConstantPointerNull::get(Builder->getPtrTy()), Builder->getInt1(0)});
                     Builder->CreateUnreachable();
@@ -524,22 +567,24 @@ public:
                 break;
             }
             case IR_OP_CALL: {
-                llvm::Value* Callee = getOperand(instr->operands[0]);
+                if (instr->operandCount < 1) { setResult(nilConst()); break; }
+                llvm::Value* CalleeVal = getOperand(instr->operands[0]);
+                if (!CalleeVal) { setResult(nilConst()); break; }
+                llvm::Value* CalleePtr = CalleeVal->getType()->isPointerTy()
+                    ? CalleeVal
+                    : Builder->CreateIntToPtr(CalleeVal, Builder->getPtrTy(), "callee_ptr");
                 std::vector<llvm::Value*> Args;
                 std::vector<llvm::Type*> ArgTypes;
                 for (int i = 1; i < instr->operandCount; i++) {
                     llvm::Value* Arg = getOperand(instr->operands[i]);
-                    if (Arg) {
-                        Args.push_back(Arg);
-                        ArgTypes.push_back(Arg->getType());
-                    }
+                    if (!Arg) Arg = nilConst();
+                    Args.push_back(Arg);
+                    ArgTypes.push_back(Arg->getType());
                 }
                 
                 llvm::FunctionType *FT = llvm::FunctionType::get(Builder->getInt64Ty(), ArgTypes, false);
-                llvm::CallInst* Call = Builder->CreateCall(FT, Callee, Args, "calltmp");
-                Call->setTailCall(true); // Mandatory TCO
-                
-                ssaValues[instr->result] = Call;
+                llvm::CallInst* Call = Builder->CreateCall(FT, CalleePtr, Args, "calltmp");
+                setResult(Call);
                 break;
             }
             default:
@@ -597,13 +642,15 @@ public:
     llvm::Value* getOperand(IROperand& op) {
         if (op.type == OPERAND_CONST) {
              if (IS_NUMBER(op.as.constant)) {
-                // Return int64 representation of double
                 double num = AS_NUMBER(op.as.constant);
                 uint64_t bits;
                 memcpy(&bits, &num, sizeof(double));
                 return llvm::ConstantInt::get(*Context, llvm::APInt(64, bits, false));
+            } else if (IS_BOOL(op.as.constant)) {
+                return llvm::ConstantInt::get(*Context, llvm::APInt(64, AS_BOOL(op.as.constant) ? (QNAN | TAG_TRUE) : (QNAN | TAG_FALSE), false));
+            } else if (IS_NIL(op.as.constant)) {
+                return llvm::ConstantInt::get(*Context, llvm::APInt(64, (QNAN | TAG_NULL), false));
             }
-            // Other constants?
             return nullptr;
         } else if (op.type == OPERAND_VAL) {
             if (op.as.ssaVal >= 0 && (size_t)op.as.ssaVal < ssaValues.size()) {
