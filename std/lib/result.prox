@@ -27,7 +27,8 @@ class Result {
 
     func unwrap() {
         if (!this.isOk) {
-            throw this.error;
+            print("ResultError: " + to_string(this.error));
+            return null;
         }
         return this.value;
     }
