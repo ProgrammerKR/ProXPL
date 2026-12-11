@@ -66,9 +66,9 @@ class Crypto {
             
             for (let j = 0; j < 8; j = j + 1) {
                 if (crc % 2 == 1) {
-                    crc = (crc / 2) ^ 3988292384;
+                    crc = floor(crc / 2) ^ 3988292384;
                 } else {
-                    crc = crc / 2;
+                    crc = floor(crc / 2);
                 }
             }
         }
@@ -76,29 +76,17 @@ class Crypto {
         return crc ^ 4294967295;
     }
     
-    // Helper function to get approximate character code
+    // Helper function to get ASCII character code
     static func _charCode(ch) {
-        // Simplified ASCII approximation
-        if (ch == " ") return 32;
-        if (ch == "!") return 33;
-        if (ch == "0") return 48;
-        if (ch == "9") return 57;
-        if (ch == "A") return 65;
-        if (ch == "Z") return 90;
-        if (ch == "a") return 97;
-        if (ch == "z") return 122;
-        
-        // Approximate for other characters
-        let code = 65;
-        if (contains("abcdefghijklmnopqrstuvwxyz", ch)) {
-            code = 97 + Crypto._indexOf("abcdefghijklmnopqrstuvwxyz", ch);
-        } else if (contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch)) {
-            code = 65 + Crypto._indexOf("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch);
-        } else if (contains("0123456789", ch)) {
-            code = 48 + Crypto._indexOf("0123456789", ch);
-        }
-        
-        return code;
+        if (len(ch) == 0) return 0;
+        let first = substr(ch, 0, 1);
+        if (first == "\t") return 9;
+        if (first == "\n") return 10;
+        if (first == "\r") return 13;
+        let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+        let idx = index_of(ascii, first, 0);
+        if (idx >= 0) return 32 + idx;
+        return 65;
     }
     
     static func _indexOf(str, ch) {
@@ -121,34 +109,36 @@ class Base64 {
             let c1 = Crypto._charCode(substr(s, i, 1));
             i = i + 1;
             
+            let hasC2 = i < len(s);
             let c2 = 0;
-            if (i < len(s)) {
+            if (hasC2) {
                 c2 = Crypto._charCode(substr(s, i, 1));
                 i = i + 1;
             }
             
+            let hasC3 = i < len(s);
             let c3 = 0;
-            if (i < len(s)) {
+            if (hasC3) {
                 c3 = Crypto._charCode(substr(s, i, 1));
                 i = i + 1;
             }
             
-            let b1 = c1 / 4;
-            let b2 = ((c1 % 4) * 16) + (c2 / 16);
-            let b3 = ((c2 % 16) * 4) + (c3 / 64);
+            let b1 = floor(c1 / 4);
+            let b2 = ((c1 % 4) * 16) + floor(c2 / 16);
+            let b3 = ((c2 % 16) * 4) + floor(c3 / 64);
             let b4 = c3 % 64;
             
-            result = result + substr(Base64.CHARS, floor(b1), 1);
-            result = result + substr(Base64.CHARS, floor(b2), 1);
+            result = result + substr(Base64.CHARS, b1, 1);
+            result = result + substr(Base64.CHARS, b2, 1);
             
-            if (i - 2 < len(s)) {
-                result = result + substr(Base64.CHARS, floor(b3), 1);
+            if (hasC2) {
+                result = result + substr(Base64.CHARS, b3, 1);
             } else {
                 result = result + "=";
             }
             
-            if (i - 1 < len(s)) {
-                result = result + substr(Base64.CHARS, floor(b4), 1);
+            if (hasC3) {
+                result = result + substr(Base64.CHARS, b4, 1);
             } else {
                 result = result + "=";
             }
@@ -237,11 +227,15 @@ class UUID {
         let s = to_string(uuid);
         if (len(s) != 36) return false;
         
-        // Check format: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-        if (substr(s, 8, 1) != "-") return false;
-        if (substr(s, 13, 1) != "-") return false;
-        if (substr(s, 18, 1) != "-") return false;
-        if (substr(s, 23, 1) != "-") return false;
+        let hexChars = "0123456789abcdefABCDEF";
+        for (let i = 0; i < 36; i = i + 1) {
+            let ch = substr(s, i, 1);
+            if (i == 8 or i == 13 or i == 18 or i == 23) {
+                if (ch != "-") return false;
+            } else {
+                if (!contains(hexChars, ch)) return false;
+            }
+        }
         
         return true;
     }
