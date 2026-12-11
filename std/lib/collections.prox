@@ -1,3 +1,5 @@
+use std.native.reflect;
+
 // Enhanced Collections Library for ProXPL
 // Provides Stack, Queue, Set, and utility functions
 
@@ -117,8 +119,13 @@ class Set {
     
     func toList() {
         let result = [];
-        // Note: Dictionary iteration would be needed here
-        // For now, this is a placeholder
+        let ks = keys(this._items);
+        for (let i = 0; i < len(ks); i = i + 1) {
+            let val = this._items[ks[i]];
+            if (val != null) {
+                list_push(result, val);
+            }
+        }
         return result;
     }
 }
@@ -210,7 +217,7 @@ class Collections {
         let result = [];
         for (let i = 0; i < len(list); i = i + 1) {
             let item = list[i];
-            if (type_of(item) == "list") {
+            if (reflect.type_of(item) == "list") {
                 let flattened = Collections.flatten(item);
                 for (let j = 0; j < len(flattened); j = j + 1) {
                     list_push(result, flattened[j]);
@@ -235,7 +242,8 @@ class Collections {
     // Skip first n elements
     static func skip(list, n) {
         let result = [];
-        for (let i = n; i < len(list); i = i + 1) {
+        let start = n < 0 ? 0 : n;
+        for (let i = start; i < len(list); i = i + 1) {
             list_push(result, list[i]);
         }
         return result;
