@@ -9,6 +9,8 @@
  * Native C implementation of system functions
  */
 
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,7 +34,10 @@
 static Value native_exit(int argCount, Value* args) {
     int code = 0;
     if (argCount > 0 && IS_NUMBER(args[0])) {
-        code = (int)AS_NUMBER(args[0]);
+        double raw = AS_NUMBER(args[0]);
+        if (isfinite(raw) && raw >= (double)INT_MIN && raw <= (double)INT_MAX) {
+            code = (int)raw;
+        }
     }
     exit(code);
     return NIL_VAL; // Never reached, but satisfies compiler
@@ -45,6 +50,9 @@ static Value native_env(int argCount, Value* args) {
     }
     
     const char* name = AS_CSTRING(args[0]);
+    if (!name || name[0] == '\0') {
+        return NIL_VAL;
+    }
     const char* value = getenv(name);
     
     if (value) {
@@ -80,6 +88,9 @@ static Value native_exec(int argCount, Value* args) {
     }
     
     const char* command = AS_CSTRING(args[0]);
+    if (!command || command[0] == '\0') {
+        return NIL_VAL;
+    }
     FILE* pipe = popen(command, "r");
     if (!pipe) {
         return NIL_VAL;
@@ -96,6 +107,11 @@ static Value native_exec(int argCount, Value* args) {
     
     while (fgets(buffer, sizeof(buffer), pipe) != NULL) {
         size_t len = strlen(buffer);
+        if (len > (size_t)INT_MAX - totalLen - 1) {
+            free(result);
+            pclose(pipe);
+            return NIL_VAL;
+        }
         char* temp = (char*)realloc(result, totalLen + len + 1);
         if (!temp) {
             free(result);
@@ -103,8 +119,9 @@ static Value native_exec(int argCount, Value* args) {
             return NIL_VAL;
         }
         result = temp;
-        strcpy(result + totalLen, buffer);
+        memcpy(result + totalLen, buffer, len);
         totalLen += len;
+        result[totalLen] = '\0';
     }
     
     pclose(pipe);
@@ -127,12 +144,18 @@ static Value native_sleep(int argCount, Value* args) {
         return NIL_VAL;
     }
     
-    int seconds = (int)AS_NUMBER(args[0]);
+    double seconds = AS_NUMBER(args[0]);
+    if (!isfinite(seconds) || seconds <= 0.0) {
+        return NIL_VAL;
+    }
     
 #ifdef _WIN32
-    Sleep(seconds * 1000);
+    double ms = seconds * 1000.0;
+    if (ms > (double)MAXDWORD) ms = (double)MAXDWORD;
+    Sleep((DWORD)ms);
 #else
-    sleep(seconds);
+    unsigned int whole = (seconds >= (double)UINT_MAX) ? UINT_MAX : (unsigned int)seconds;
+    sleep(whole);
 #endif
     
     return NIL_VAL;
