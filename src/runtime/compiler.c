@@ -309,8 +309,8 @@ static void number(bool canAssign) {
 
 static void string(bool canAssign) {
   (void)canAssign;
-  emitConstant(OBJ_VAL(copyString(compParser.previous.start + 1,
-                                  compParser.previous.length - 2)));
+  int len = compParser.previous.length >= 2 ? compParser.previous.length - 2 : 0;
+  emitConstant(OBJ_VAL(copyString(compParser.previous.start + 1, len)));
 }
 
 static void unary(bool canAssign) {
@@ -391,6 +391,9 @@ static void parsePrecedence(Precedence precedence) {
 }
 
 static ParseRule* getRule(PxTokenType type) {
+  if ((size_t)type >= sizeof(rules) / sizeof(rules[0])) {
+    return &rules[TOKEN_EOF];
+  }
   return &rules[type];
 }
 
@@ -466,8 +469,10 @@ static void statement() {
 }
 
 ObjFunction* compile(const char* source) {
+  if (!source) return NULL;
   Scanner scanner;
   initScanner(&scanner, source);
+  current = NULL;
   Compiler compiler;
   initCompiler(&compiler, COMP_TYPE_SCRIPT);
 
@@ -486,7 +491,7 @@ ObjFunction* compile(const char* source) {
   return compParser.hadError ? NULL : function;
 }
 
-void markCompilerRoots() {
+void markCompilerRoots(void) {
   Compiler* compiler = current;
   while (compiler != NULL) {
     markObject((Obj*)compiler->function);
