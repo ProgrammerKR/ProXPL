@@ -64,11 +64,24 @@ class StringUtils {
         let str = to_string(s);
         let oldStr = to_string(old);
         let newStr = to_string(new_val);
-        
-        while (contains(str, oldStr)) {
-            str = replace(str, oldStr, newStr);
+        if (len(oldStr) == 0) return str;
+
+        let result = "";
+        let pos = 0;
+        let oldLen = len(oldStr);
+        while (pos <= len(str) - oldLen) {
+            let rel = index_of(str, oldStr, pos);
+            if (rel == -1) break;
+            if (rel > pos) {
+                result = result + substr(str, pos, rel - pos);
+            }
+            result = result + newStr;
+            pos = rel + oldLen;
         }
-        return str;
+        if (pos < len(str)) {
+            result = result + substr(str, pos);
+        }
+        return result;
     }
     
     // Search operations
@@ -134,6 +147,7 @@ class StringUtils {
     static func count(s, sub) {
         let str = to_string(s);
         let search = to_string(sub);
+        if (len(search) == 0) return 0;
         let count = 0;
         let pos = 0;
         
@@ -165,8 +179,8 @@ class StringUtils {
     
     static func padStart(s, length, fill) {
         let str = to_string(s);
-        let fillStr = to_string(fill);
-        if (fillStr == "null") fillStr = " ";
+        let fillStr = fill != null ? to_string(fill) : " ";
+        if (len(fillStr) == 0) return str;
         
         while (len(str) < length) {
             str = fillStr + str;
@@ -176,8 +190,8 @@ class StringUtils {
     
     static func padEnd(s, length, fill) {
         let str = to_string(s);
-        let fillStr = to_string(fill);
-        if (fillStr == "null") fillStr = " ";
+        let fillStr = fill != null ? to_string(fill) : " ";
+        if (len(fillStr) == 0) return str;
         
         while (len(str) < length) {
             str = str + fillStr;
@@ -211,16 +225,15 @@ class StringUtils {
     
     // Utility
     static func charCode(c) {
-        // Placeholder - would need native support
-        // Returns approximate ASCII code
         let ch = to_string(c);
-        if (ch == "0") return 48;
-        if (ch == "9") return 57;
-        if (ch == "A") return 65;
-        if (ch == "Z") return 90;
-        if (ch == "a") return 97;
-        if (ch == "z") return 122;
-        if (ch == " ") return 32;
+        if (len(ch) == 0) return 0;
+        let first = substr(ch, 0, 1);
+        if (first == "\t") return 9;
+        if (first == "\n") return 10;
+        if (first == "\r") return 13;
+        let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+        let idx = index_of(ascii, first, 0);
+        if (idx >= 0) return 32 + idx;
         return 0;
     }
     
