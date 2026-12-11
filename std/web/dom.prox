@@ -9,4 +9,14 @@ class DOM {
     static func setInnerHTML(id: string, html: string) {
         print(`[DOM] InnerHTML #${id}: ${html}`);
     }
+    static func createElement(tag: string) {
+        let allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+        let safeTag = "";
+        for (let i = 0; i < len(tag); i = i + 1) {
+            let ch = substr(tag, i, 1);
+            if (contains(allowed, ch)) safeTag = safeTag + ch;
+        }
+        if (len(safeTag) == 0) safeTag = "div";
+        return `<${safeTag}></${safeTag}>`;
+    }
 }
