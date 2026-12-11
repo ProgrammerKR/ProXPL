@@ -5,6 +5,9 @@
 //   Copyright © 2025. ProXentix India Pvt. Ltd.  All rights reserved.
 // --------------------------------------------------
 
+#include <ctype.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,15 +52,49 @@ Value native_clock(int argCount, Value* args) {
 static Value native_sleep(int argCount, Value* args) {
     if (argCount < 1 || !IS_NUMBER(args[0])) return NIL_VAL;
     
-    int ms = (int)AS_NUMBER(args[0]);
+    double ms = AS_NUMBER(args[0]);
+    if (!isfinite(ms) || ms <= 0.0) return NIL_VAL;
     
 #ifdef _WIN32
-    Sleep(ms); // Windows Sleep is in milliseconds
+    if (ms > (double)MAXDWORD) ms = (double)MAXDWORD;
+    Sleep((DWORD)ms); // Windows Sleep is in milliseconds
 #else
-    usleep(ms * 1000); // usleep is in microseconds
+    double wholeSec = floor(ms / 1000.0);
+    unsigned int sec = (wholeSec >= (double)UINT_MAX) ? UINT_MAX : (unsigned int)wholeSec;
+    double remMs = ms - (double)sec * 1000.0;
+    if (sec > 0) sleep(sec);
+    if (remMs > 0.0 && sec < UINT_MAX) {
+        useconds_t us = (useconds_t)(remMs * 1000.0);
+        if (us > 0 && us < 1000000) usleep(us);
+    }
 #endif
 
     return NIL_VAL;
+}
+
+static bool isValidStrftimeFormat(const char* fmt) {
+    if (!fmt) return false;
+    for (const char* p = fmt; *p != '\0'; p++) {
+        if (*p != '%') continue;
+        p++;
+        if (*p == '\0') return false;
+        if (*p == '%') continue;
+#ifdef _WIN32
+        if (*p == '#') {
+            p++;
+            if (*p == '\0') return false;
+        }
+#else
+        if (*p == 'E' || *p == 'O') {
+            p++;
+            if (*p == '\0') return false;
+        }
+#endif
+        if (!strchr("aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ", *p)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // strftime(format, timestamp) -> String
@@ -65,13 +102,19 @@ static Value native_strftime(int argCount, Value* args) {
     if (argCount < 2 || !IS_STRING(args[0]) || !IS_NUMBER(args[1])) return NIL_VAL;
     
     const char* format = AS_CSTRING(args[0]);
-    time_t timestamp = (time_t)AS_NUMBER(args[1]);
+    double tsRaw = AS_NUMBER(args[1]);
+    if (!isfinite(tsRaw) || !isValidStrftimeFormat(format)) return NIL_VAL;
+    time_t timestamp = (time_t)tsRaw;
     
     struct tm* tm_info = localtime(&timestamp);
-    char buffer[128];
-    
-    if (strftime(buffer, sizeof(buffer), format, tm_info)) {
+    if (!tm_info) return NIL_VAL;
+
+    char buffer[512];
+    if (strftime(buffer, sizeof(buffer), format, tm_info) > 0) {
         return OBJ_VAL(copyString(buffer, (int)strlen(buffer)));
+    }
+    if (format[0] == '\0') {
+        return OBJ_VAL(copyString("", 0));
     }
     return NIL_VAL;
 }
@@ -82,21 +125,22 @@ static Value native_strftime(int argCount, Value* args) {
 // Day: 1-31
 static Value native_timestamp(int argCount, Value* args) {
     struct tm tm_info = {0};
+    tm_info.tm_isdst = -1;
     
-    if (argCount > 0 && IS_NUMBER(args[0])) tm_info.tm_year = (int)AS_NUMBER(args[0]) - 1900;
-    if (argCount > 1 && IS_NUMBER(args[1])) tm_info.tm_mon = (int)AS_NUMBER(args[1]) - 1;
-    if (argCount > 2 && IS_NUMBER(args[2])) tm_info.tm_mday = (int)AS_NUMBER(args[2]);
-    if (argCount > 3 && IS_NUMBER(args[3])) tm_info.tm_hour = (int)AS_NUMBER(args[3]);
-    if (argCount > 4 && IS_NUMBER(args[4])) tm_info.tm_min = (int)AS_NUMBER(args[4]);
-    if (argCount > 5 && IS_NUMBER(args[5])) tm_info.tm_sec = (int)AS_NUMBER(args[5]);
+    if (argCount > 0 && IS_NUMBER(args[0]) && isfinite(AS_NUMBER(args[0]))) tm_info.tm_year = (int)AS_NUMBER(args[0]) - 1900;
+    if (argCount > 1 && IS_NUMBER(args[1]) && isfinite(AS_NUMBER(args[1]))) tm_info.tm_mon = (int)AS_NUMBER(args[1]) - 1;
+    if (argCount > 2 && IS_NUMBER(args[2]) && isfinite(AS_NUMBER(args[2]))) tm_info.tm_mday = (int)AS_NUMBER(args[2]);
+    if (argCount > 3 && IS_NUMBER(args[3]) && isfinite(AS_NUMBER(args[3]))) tm_info.tm_hour = (int)AS_NUMBER(args[3]);
+    if (argCount > 4 && IS_NUMBER(args[4]) && isfinite(AS_NUMBER(args[4]))) tm_info.tm_min = (int)AS_NUMBER(args[4]);
+    if (argCount > 5 && IS_NUMBER(args[5]) && isfinite(AS_NUMBER(args[5]))) tm_info.tm_sec = (int)AS_NUMBER(args[5]);
     
     time_t raw_time = mktime(&tm_info);
-    if (raw_time == -1) return NIL_VAL;
+    if (raw_time == (time_t)-1) return NIL_VAL;
     
     return NUMBER_VAL((double)raw_time);
 }
 
-ObjModule* create_std_time_module() {
+ObjModule* create_std_time_module(void) {
     ObjString* name = copyString("std.native.time", 15);
     push(&vm, OBJ_VAL(name));
     ObjModule* module = newModule(name);
