@@ -142,6 +142,7 @@ tests/temp_src/
 build/obj/
 dist_*/
 .prm-cache/
+test_output.txt
 
 # ============================================
 # Preprocessed / Build Artifacts
