@@ -53,7 +53,7 @@ int addConstant(Chunk *chunk, Value value) {
   return chunk->constants.count - 1;
 }
 
-void addExceptionHandler(Chunk *chunk, size_t start, size_t end, size_t handler) {
+void addExceptionHandlerWithDepth(Chunk *chunk, size_t start, size_t end, size_t handler, int stackDepth) {
   if (chunk->exceptionHandlers.capacity < chunk->exceptionHandlers.count + 1) {
     int oldCapacity = chunk->exceptionHandlers.capacity;
     chunk->exceptionHandlers.capacity = GROW_CAPACITY(oldCapacity);
@@ -62,5 +62,10 @@ void addExceptionHandler(Chunk *chunk, size_t start, size_t end, size_t handler)
   chunk->exceptionHandlers.handlers[chunk->exceptionHandlers.count].start_ip = start;
   chunk->exceptionHandlers.handlers[chunk->exceptionHandlers.count].end_ip = end;
   chunk->exceptionHandlers.handlers[chunk->exceptionHandlers.count].handler_ip = handler;
+  chunk->exceptionHandlers.handlers[chunk->exceptionHandlers.count].stack_depth = stackDepth;
   chunk->exceptionHandlers.count++;
+}
+
+void addExceptionHandler(Chunk *chunk, size_t start, size_t end, size_t handler) {
+  addExceptionHandlerWithDepth(chunk, start, end, handler, -1);
 }
