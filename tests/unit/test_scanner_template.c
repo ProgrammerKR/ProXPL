@@ -9,7 +9,7 @@
  * Unit tests for the lexical analyzer (scanner/tokenizer)
  * 
  * This file demonstrates the test structure using Unity testing framework.
- * Compile and run with: gcc -I../include test_scanner.c ../src/lexer/scanner.c -o test_scanner && ./test_scanner
+ * Compile and run with: gcc -I../include test_scanner.c ../src/compiler/lexer/scanner.c -o test_scanner && ./test_scanner
  */
 
 #include <stdlib.h>
@@ -48,7 +48,7 @@ void test_scanner_identifier(void) {
     const char *source = "hello";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_IDENTIFIER, token.type);
     TEST_ASSERT_EQUAL_STRING("hello", token.start);
@@ -62,7 +62,7 @@ void test_scanner_identifier_underscore(void) {
     const char *source = "_private";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_IDENTIFIER, token.type);
     TEST_ASSERT_EQUAL_INT(8, token.length);
@@ -75,7 +75,7 @@ void test_scanner_identifier_with_numbers(void) {
     const char *source = "var2d";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_IDENTIFIER, token.type);
     TEST_ASSERT_EQUAL_INT(5, token.length);
@@ -92,7 +92,7 @@ void test_scanner_integer_literal(void) {
     const char *source = "42";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_NUMBER, token.type);
     TEST_ASSERT_EQUAL_STRING("42", token.start);
@@ -106,7 +106,7 @@ void test_scanner_float_literal(void) {
     const char *source = "3.14159";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_NUMBER, token.type);
     TEST_ASSERT_EQUAL_INT(7, token.length);
@@ -119,7 +119,7 @@ void test_scanner_scientific_notation(void) {
     const char *source = "1.5e-10";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_NUMBER, token.type);
 }
@@ -131,7 +131,7 @@ void test_scanner_zero(void) {
     const char *source = "0";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_NUMBER, token.type);
     TEST_ASSERT_EQUAL_INT(1, token.length);
@@ -148,7 +148,7 @@ void test_scanner_string_simple(void) {
     const char *source = "\"hello\"";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_STRING, token.type);
     TEST_ASSERT_EQUAL_INT(7, token.length);
@@ -161,7 +161,7 @@ void test_scanner_string_empty(void) {
     const char *source = "\"\"";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_STRING, token.type);
 }
@@ -173,7 +173,7 @@ void test_scanner_string_with_escapes(void) {
     const char *source = "\"hello\\nworld\"";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_STRING, token.type);
 }
@@ -189,7 +189,7 @@ void test_scanner_keyword_let(void) {
     const char *source = "let";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_LET, token.type);
 }
@@ -201,7 +201,7 @@ void test_scanner_keyword_func(void) {
     const char *source = "func";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_FUNC, token.type);
 }
@@ -213,7 +213,7 @@ void test_scanner_keyword_true(void) {
     const char *source = "true";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_TRUE, token.type);
 }
@@ -225,7 +225,7 @@ void test_scanner_keyword_vs_identifier(void) {
     const char *source = "letme";  // Not the keyword 'let'
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_IDENTIFIER, token.type);
     TEST_ASSERT_EQUAL_STRING("letme", token.start);
@@ -242,7 +242,7 @@ void test_scanner_operator_plus(void) {
     const char *source = "+";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_PLUS, token.type);
 }
@@ -254,7 +254,7 @@ void test_scanner_operator_equal(void) {
     const char *source = "=";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_EQUAL, token.type);
 }
@@ -266,7 +266,7 @@ void test_scanner_operator_equal_equal(void) {
     const char *source = "==";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_EQUAL_EQUAL, token.type);
     TEST_ASSERT_EQUAL_INT(2, token.length);
@@ -279,7 +279,7 @@ void test_scanner_operator_arrow(void) {
     const char *source = "=>";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_ARROW, token.type);
 }
@@ -295,7 +295,7 @@ void test_scanner_lparen(void) {
     const char *source = "(";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_LEFT_PAREN, token.type);
 }
@@ -307,7 +307,7 @@ void test_scanner_semicolon(void) {
     const char *source = ";";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_SEMICOLON, token.type);
 }
@@ -319,7 +319,7 @@ void test_scanner_comma(void) {
     const char *source = ",";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_COMMA, token.type);
 }
@@ -335,7 +335,7 @@ void test_scanner_comment_single_line(void) {
     const char *source = "// Comment\n42";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     // Should skip comment and return the number
     TEST_ASSERT_EQUAL(TOKEN_NUMBER, token.type);
@@ -349,7 +349,7 @@ void test_scanner_comment_multi_line(void) {
     const char *source = "/* Comment */42";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_NUMBER, token.type);
 }
@@ -365,12 +365,12 @@ void test_scanner_token_sequence(void) {
     const char *source = "let x = 5;";
     initScanner(&scanner, source);
     
-    Token t1 = scanner_next_token(&scanner);
-    Token t2 = scanner_next_token(&scanner);
-    Token t3 = scanner_next_token(&scanner);
-    Token t4 = scanner_next_token(&scanner);
-    Token t5 = scanner_next_token(&scanner);
-    Token t6 = scanner_next_token(&scanner);
+    Token t1 = scanToken(&scanner);
+    Token t2 = scanToken(&scanner);
+    Token t3 = scanToken(&scanner);
+    Token t4 = scanToken(&scanner);
+    Token t5 = scanToken(&scanner);
+    Token t6 = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_LET, t1.type);
     TEST_ASSERT_EQUAL(TOKEN_IDENTIFIER, t2.type);
@@ -391,13 +391,13 @@ void test_scanner_line_tracking(void) {
     const char *source = "x\ny\nz";
     initScanner(&scanner, source);
     
-    Token t1 = scanner_next_token(&scanner);
+    Token t1 = scanToken(&scanner);
     TEST_ASSERT_EQUAL_INT(1, t1.line);
     
-    Token t2 = scanner_next_token(&scanner);
+    Token t2 = scanToken(&scanner);
     TEST_ASSERT_EQUAL_INT(2, t2.line);
     
-    Token t3 = scanner_next_token(&scanner);
+    Token t3 = scanToken(&scanner);
     TEST_ASSERT_EQUAL_INT(3, t3.line);
 }
 
@@ -412,7 +412,7 @@ void test_scanner_error_unterminated_string(void) {
     const char *source = "\"unterminated";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_ERROR, token.type);
 }
@@ -424,7 +424,7 @@ void test_scanner_error_unknown_character(void) {
     const char *source = "@";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_ERROR, token.type);
 }
@@ -440,8 +440,8 @@ void test_scanner_eof(void) {
     const char *source = "x";
     initScanner(&scanner, source);
     
-    scanner_next_token(&scanner);  // Consume 'x'
-    Token eof = scanner_next_token(&scanner);
+    scanToken(&scanner);  // Consume 'x'
+    Token eof = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_EOF, eof.type);
 }
@@ -453,7 +453,7 @@ void test_scanner_empty_source(void) {
     const char *source = "";
     initScanner(&scanner, source);
     
-    Token token = scanner_next_token(&scanner);
+    Token token = scanToken(&scanner);
     
     TEST_ASSERT_EQUAL(TOKEN_EOF, token.type);
 }
