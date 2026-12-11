@@ -50,11 +50,13 @@ static void defineModuleConst(ObjModule* module, const char* name, Value value) 
 
 // platform() -> String
 static Value native_platform(int argCount, Value* args) {
+    (void)argCount; (void)args;
     return OBJ_VAL(copyString(PLATFORM_NAME, (int)strlen(PLATFORM_NAME)));
 }
 
 // cpu_count() -> Number
 static Value native_cpu_count(int argCount, Value* args) {
+    (void)argCount; (void)args;
 #ifdef _WIN32
     SYSTEM_INFO sysinfo;
     GetSystemInfo(&sysinfo);
@@ -69,36 +71,42 @@ static Value native_exec(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return NIL_VAL;
     
     const char* cmd = AS_CSTRING(args[0]);
+    if (!cmd || cmd[0] == '\0') return NIL_VAL;
     FILE* pipe = POPEN(cmd, "r");
     if (!pipe) return NIL_VAL;
     
-    char buffer[128];
-    // Read output mostly to string. Limitation: large output.
-    // For now, read first 1024 bytes or so? Or realloc.
-    // Let's implement simple reader.
-    
-    // NOTE: Implementing full dynamic string builder here is tedious without helper.
-    // Sticking to fixed buffer for MVP.
-    char result[4096];
-    result[0] = '\0';
+    char buffer[256];
+    size_t cap = 512;
     size_t currentLen = 0;
+    char* result = (char*)malloc(cap);
+    if (!result) {
+        PCLOSE(pipe);
+        return NIL_VAL;
+    }
+    result[0] = '\0';
     
     while (fgets(buffer, sizeof(buffer), pipe) != NULL) {
         size_t len = strlen(buffer);
-        if (currentLen + len < sizeof(result)) {
-            strcat(result, buffer);
-            currentLen += len;
-        } else {
-            break; // Truncated
+        if (currentLen + len + 1 > cap) {
+            size_t nextCap = cap * 2;
+            while (nextCap < currentLen + len + 1) nextCap *= 2;
+            char* grown = (char*)realloc(result, nextCap);
+            if (!grown) break;
+            result = grown;
+            cap = nextCap;
         }
+        memcpy(result + currentLen, buffer, len + 1);
+        currentLen += len;
     }
     
     PCLOSE(pipe);
-    return OBJ_VAL(copyString(result, (int)currentLen));
+    ObjString* out = copyString(result, (int)currentLen);
+    free(result);
+    return OBJ_VAL(out);
 }
 
 ObjModule* create_std_os_module() {
-    ObjString* name = copyString("std.native.os", 14);
+    ObjString* name = copyString("std.native.os", 13);
     push(&vm, OBJ_VAL(name));
     ObjModule* module = newModule(name);
     push(&vm, OBJ_VAL(module));
@@ -107,7 +115,10 @@ ObjModule* create_std_os_module() {
     defineModuleFn(module, "cpu_count", native_cpu_count);
     defineModuleFn(module, "exec", native_exec);
     
-    defineModuleConst(module, "PLATFORM", OBJ_VAL(copyString(PLATFORM_NAME, strlen(PLATFORM_NAME))));
+    Value platVal = OBJ_VAL(copyString(PLATFORM_NAME, (int)strlen(PLATFORM_NAME)));
+    push(&vm, platVal);
+    defineModuleConst(module, "PLATFORM", platVal);
+    pop(&vm);
 
     pop(&vm);
     pop(&vm);
