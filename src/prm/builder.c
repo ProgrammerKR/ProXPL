@@ -26,10 +26,19 @@ extern VM vm;
 
 // Helper to read file content for parsing
 static char* read_file_prm(const char* path) {
+    if (!path) return NULL;
     FILE* file = fopen(path, "rb");
     if (!file) return NULL;
-    fseek(file, 0, SEEK_END);
-    size_t size = ftell(file);
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    long rawSize = ftell(file);
+    if (rawSize < 0) {
+        fclose(file);
+        return NULL;
+    }
+    size_t size = (size_t)rawSize;
     rewind(file);
     char* buffer = malloc(size + 1);
     if (!buffer) { fclose(file); return NULL; }
@@ -37,6 +46,37 @@ static char* read_file_prm(const char* path) {
     buffer[read] = '\0';
     fclose(file);
     return buffer;
+}
+
+static Token* scan_all_tokens(const char* source, int* outCount) {
+    Scanner scanner;
+    initScanner(&scanner, source);
+    int cap = 256;
+    int count = 0;
+    Token* tokens = (Token*)malloc(sizeof(Token) * (size_t)cap);
+    if (!tokens) return NULL;
+
+    for (;;) {
+        if (count >= cap) {
+            if (cap > 1048576) {
+                free(tokens);
+                return NULL;
+            }
+            int newCap = cap * 2;
+            Token* grown = (Token*)realloc(tokens, sizeof(Token) * (size_t)newCap);
+            if (!grown) {
+                free(tokens);
+                return NULL;
+            }
+            tokens = grown;
+            cap = newCap;
+        }
+        Token t = scanToken(&scanner);
+        tokens[count++] = t;
+        if (t.type == TOKEN_EOF) break;
+    }
+    *outCount = count;
+    return tokens;
 }
 
 static long get_mtime(const char* path) {
@@ -47,30 +87,32 @@ static long get_mtime(const char* path) {
 
 // Invoke the ProXPL interpreter/compiler
 static void invoke_compiler(const char* file, bool run) {
-    char command[MAX_PATH_LEN + 32];
-    
-    // Assumption: 'proxpl' is in PATH or current dir
-    const char* exe = "proxpl";
-    
-    if (run) {
-        snprintf(command, sizeof(command), "%s \"%s\"", exe, file);
-    } else {
-        printf("Compile-only mode not fully supported yet, running instead...\n");
-        snprintf(command, sizeof(command), "%s \"%s\"", exe, file);
+    if (!file || file[0] == '\0' || file[0] == '-') {
+        fprintf(stderr, "[PRM] Error: Invalid file path.\n");
+        return;
     }
-    
-    // Simple validation
+    (void)run;
+    const char* exe = "proxpl";
+
+    // Simple validation (allow backslash paths on Windows)
     const char* p = file;
     bool safe = true;
-    while(p && *p) {
-        if(strchr("&|;><`$\\", *p)) { safe = false; break; }
+    while (*p) {
+#ifdef _WIN32
+        if (strchr("&|;><`$\r\n", *p)) { safe = false; break; }
+#else
+        if (strchr("&|;><`$\\\r\n", *p)) { safe = false; break; }
+#endif
         p++;
     }
     if (!safe) {
         fprintf(stderr, "[PRM] Error: Invalid characters in file path.\n");
         return;
     }
-    
+
+    if (!run) {
+        printf("Compile-only mode not fully supported yet, running instead...\n");
+    }
     printf("[PRM] Executing: %s \"%s\"\n", exe, file);
     
     int code = -1;
@@ -147,23 +189,18 @@ void prm_build(const Manifest* manifest, BuildOptions options) {
         return;
     }
 
-    Scanner scanner;
-    initScanner(&scanner, source);
-    Token tokens[4096];
     int tokenCount = 0;
-    while (1) {
-        if (tokenCount >= 4096) {
-            fprintf(stderr, "[PRM] Error: Source file exceeds maximum token limit (4096).\n");
-            break;
-        }
-        Token t = scanToken(&scanner);
-        tokens[tokenCount++] = t;
-        if (t.type == TOKEN_EOF) break;
+    Token* tokens = scan_all_tokens(source, &tokenCount);
+    if (!tokens) {
+        fprintf(stderr, "[PRM] Error: Out of memory tokenizing '%s'.\n", manifest->entryPoint);
+        free(source);
+        return;
     }
 
     Parser parser;
     initParser(&parser, tokens, tokenCount, source);
     StmtList* statements = parse(&parser);
+    free(tokens);
     if (!statements) { free(source); return; }
 
     optimizeAST(statements);
@@ -222,25 +259,18 @@ void prm_build_web(const Manifest* manifest, const char* outputDir) {
         return;
     }
 
-    // Pipeline: Scanner -> Parser
-    Scanner scanner;
-    initScanner(&scanner, source);
-
-    Token tokens[4096];
     int tokenCount = 0;
-    for (;;) {
-        if (tokenCount >= 4096) {
-            fprintf(stderr, "[PRM] Error: Source file exceeds maximum token limit (4096).\n");
-            break;
-        }
-        Token token = scanToken(&scanner);
-        tokens[tokenCount++] = token;
-        if (token.type == TOKEN_EOF) break;
+    Token* tokens = scan_all_tokens(source, &tokenCount);
+    if (!tokens) {
+        fprintf(stderr, "[PRM] Error: Out of memory tokenizing '%s'.\n", manifest->entryPoint);
+        free(source);
+        return;
     }
 
     Parser parser;
     initParser(&parser, tokens, tokenCount, source);
     StmtList* statements = parse(&parser);
+    free(tokens);
 
     if (!statements) {
         fprintf(stderr, "[PRM] Error: Parse failed for '%s'\n", manifest->entryPoint);
@@ -251,10 +281,9 @@ void prm_build_web(const Manifest* manifest, const char* outputDir) {
     // Target directory
     char finalDir[512];
     if (outputDir) {
-        strncpy(finalDir, outputDir, 511);
-        finalDir[511] = '\0';
+        snprintf(finalDir, sizeof(finalDir), "%s", outputDir);
     } else {
-        sprintf(finalDir, "dist_%s", manifest->name);
+        snprintf(finalDir, sizeof(finalDir), "dist_%s", manifest->name);
     }
 
     bool foundApp = false;
