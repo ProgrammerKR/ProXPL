@@ -54,14 +54,16 @@ static bool is_sep(char c) {
 static Value native_path_join(int argCount, Value* args) {
     if (argCount == 0) return OBJ_VAL(copyString("", 0));
 
-    char buf[4096];
+    size_t cap = 256;
+    char* buf = (char*)malloc(cap);
+    if (!buf) return NIL_VAL;
     buf[0] = '\0';
-    int pos = 0;
+    size_t pos = 0;
 
     for (int i = 0; i < argCount; i++) {
         if (!IS_STRING(args[i])) continue;
         const char* part = AS_CSTRING(args[i]);
-        int partLen = (int)strlen(part);
+        size_t partLen = strlen(part);
         if (partLen == 0) continue;
 
         // If segment is absolute and not the first, reset
@@ -76,18 +78,29 @@ static Value native_path_join(int argCount, Value* args) {
         }
 
         // Add separator if needed
-        if (pos > 0 && !is_sep(buf[pos-1]) && !is_sep(part[0])) {
-            if (pos < (int)sizeof(buf) - 2) buf[pos++] = PATH_SEP;
+        bool needSep = (pos > 0 && !is_sep(buf[pos - 1]) && !is_sep(part[0]));
+        size_t needed = pos + (needSep ? 1 : 0) + partLen + 1;
+        if (needed > cap) {
+            size_t newCap = cap;
+            while (newCap < needed) newCap *= 2;
+            char* resized = (char*)realloc(buf, newCap);
+            if (!resized) {
+                free(buf);
+                return NIL_VAL;
+            }
+            buf = resized;
+            cap = newCap;
         }
+        if (needSep) buf[pos++] = PATH_SEP;
 
-        int copyLen = partLen;
-        if (pos + copyLen >= (int)sizeof(buf) - 1) copyLen = (int)sizeof(buf) - 1 - pos;
-        memcpy(buf + pos, part, copyLen);
-        pos += copyLen;
+        memcpy(buf + pos, part, partLen);
+        pos += partLen;
         buf[pos] = '\0';
     }
 
-    return OBJ_VAL(copyString(buf, pos));
+    Value res = OBJ_VAL(copyString(buf, (int)pos));
+    free(buf);
+    return res;
 }
 
 // path.dirname(p) -> string
@@ -95,10 +108,18 @@ static Value native_path_dirname(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return OBJ_VAL(copyString(".", 1));
     const char* p = AS_CSTRING(args[0]);
     int len = (int)strlen(p);
+    if (len == 0) return OBJ_VAL(copyString(".", 1));
+
+    int minEnd = 0;
+#ifdef _WIN32
+    if (len >= 3 && p[1] == ':' && is_sep(p[2])) {
+        minEnd = 2;
+    }
+#endif
 
     // Strip trailing separators
     int end = len - 1;
-    while (end > 0 && is_sep(p[end])) end--;
+    while (end > minEnd && is_sep(p[end])) end--;
 
     // Find last separator
     int last_sep = -1;
@@ -108,6 +129,9 @@ static Value native_path_dirname(int argCount, Value* args) {
 
     if (last_sep < 0) return OBJ_VAL(copyString(".", 1));
     if (last_sep == 0) return OBJ_VAL(copyString(PATH_SEP_STR, 1));
+#ifdef _WIN32
+    if (last_sep == 2 && p[1] == ':') return OBJ_VAL(copyString(p, 3));
+#endif
     return OBJ_VAL(copyString(p, last_sep));
 }
 
@@ -203,27 +227,55 @@ static Value native_path_is_dir(int argCount, Value* args) {
 static Value native_path_normalize(int argCount, Value* args) {
     if (argCount < 1 || !IS_STRING(args[0])) return OBJ_VAL(copyString(".", 1));
     const char* in = AS_CSTRING(args[0]);
-    int inLen = (int)strlen(in);
+    size_t inLen = strlen(in);
+    if (inLen == 0) return OBJ_VAL(copyString(".", 1));
 
     // Tokenise by separator, build component list, handle . and ..
     char** parts = (char**)malloc(sizeof(char*) * (inLen + 1));
-    int count = 0;
-
-    // Copy to mutable buffer
     char* tmp = (char*)malloc(inLen + 1);
+    char* out = (char*)malloc(inLen + 4);
+    if (!parts || !tmp || !out) {
+        free(parts);
+        free(tmp);
+        free(out);
+        return NIL_VAL;
+    }
     memcpy(tmp, in, inLen + 1);
 
-    bool absolute = is_sep(tmp[0]);
+    int count = 0;
+    size_t offset = 0;
+    bool hasDrive = false;
+    char drive[3] = {0, 0, 0};
+    bool absolute = false;
+
 #ifdef _WIN32
-    if (inLen >= 2 && tmp[1] == ':') absolute = true;
+    if (inLen >= 2 && ((tmp[0] >= 'A' && tmp[0] <= 'Z') || (tmp[0] >= 'a' && tmp[0] <= 'z')) && tmp[1] == ':') {
+        hasDrive = true;
+        drive[0] = tmp[0];
+        drive[1] = ':';
+        offset = 2;
+        if (inLen >= 3 && is_sep(tmp[2])) {
+            absolute = true;
+        }
+    } else if (is_sep(tmp[0])) {
+        absolute = true;
+    }
+#else
+    if (is_sep(tmp[0])) {
+        absolute = true;
+    }
 #endif
 
-    char* tok = strtok(tmp, "/\\");
+    char* tok = strtok(tmp + offset, "/\\");
     while (tok) {
         if (strcmp(tok, ".") == 0) {
             // skip
         } else if (strcmp(tok, "..") == 0) {
-            if (count > 0) count--;
+            if (count > 0 && strcmp(parts[count - 1], "..") != 0) {
+                count--;
+            } else if (!absolute) {
+                parts[count++] = tok;
+            }
         } else {
             parts[count++] = tok;
         }
@@ -231,12 +283,14 @@ static Value native_path_normalize(int argCount, Value* args) {
     }
 
     // Re-assemble
-    char out[4096];
-    int pos = 0;
+    size_t pos = 0;
+    if (hasDrive) {
+        out[pos++] = drive[0];
+        out[pos++] = drive[1];
+    }
     if (absolute) out[pos++] = PATH_SEP;
     for (int i = 0; i < count; i++) {
-        int pLen = (int)strlen(parts[i]);
-        if (i > 0 || absolute) { /* skip leading sep already added for absolute */ }
+        size_t pLen = strlen(parts[i]);
         if (i > 0) out[pos++] = PATH_SEP;
         memcpy(out + pos, parts[i], pLen);
         pos += pLen;
@@ -244,12 +298,14 @@ static Value native_path_normalize(int argCount, Value* args) {
     if (pos == 0) { out[pos++] = '.'; }
     out[pos] = '\0';
 
+    Value res = OBJ_VAL(copyString(out, (int)pos));
+    free(out);
     free(tmp);
     free(parts);
-    return OBJ_VAL(copyString(out, pos));
+    return res;
 }
 
-ObjModule* create_std_path_module() {
+ObjModule* create_std_path_module(void) {
     ObjString* name = copyString("std.native.path", 15);
     push(&vm, OBJ_VAL(name));
     ObjModule* module = newModule(name);
