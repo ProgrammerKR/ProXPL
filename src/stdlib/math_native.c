@@ -75,28 +75,36 @@ static Value native_round(int argCount, Value* args) {
 static Value native_max(int argCount, Value* args) {
     if (argCount == 0) return NIL_VAL;
     
-    double maxVal = IS_NUMBER(args[0]) ? AS_NUMBER(args[0]) : 0;
-    for (int i = 1; i < argCount; i++) {
+    bool hasNum = false;
+    double maxVal = 0.0;
+    for (int i = 0; i < argCount; i++) {
         if (IS_NUMBER(args[i])) {
             double val = AS_NUMBER(args[i]);
-            if (val > maxVal) maxVal = val;
+            if (!hasNum || val > maxVal) {
+                maxVal = val;
+                hasNum = true;
+            }
         }
     }
-    return NUMBER_VAL(maxVal);
+    return hasNum ? NUMBER_VAL(maxVal) : NIL_VAL;
 }
 
 // min(...) - Minimum value
 static Value native_min(int argCount, Value* args) {
     if (argCount == 0) return NIL_VAL;
     
-    double minVal = IS_NUMBER(args[0]) ? AS_NUMBER(args[0]) : 0;
-    for (int i = 1; i < argCount; i++) {
+    bool hasNum = false;
+    double minVal = 0.0;
+    for (int i = 0; i < argCount; i++) {
         if (IS_NUMBER(args[i])) {
             double val = AS_NUMBER(args[i]);
-            if (val < minVal) minVal = val;
+            if (!hasNum || val < minVal) {
+                minVal = val;
+                hasNum = true;
+            }
         }
     }
-    return NUMBER_VAL(minVal);
+    return hasNum ? NUMBER_VAL(minVal) : NIL_VAL;
 }
 
 // pow(base, exp) - Power function
@@ -154,11 +162,15 @@ static Value native_log(int argCount, Value* args) {
     if (argCount >= 2 && IS_NUMBER(args[1])) {
         base = AS_NUMBER(args[1]);
     }
+    if (!isfinite(x) || x <= 0.0) return NIL_VAL;
     
     if (base == M_E) {
         return NUMBER_VAL(log(x));
     } else {
-        return NUMBER_VAL(log(x) / log(base));
+        if (!isfinite(base) || base <= 0.0 || base == 1.0) return NIL_VAL;
+        double denom = log(base);
+        if (denom == 0.0) return NIL_VAL;
+        return NUMBER_VAL(log(x) / denom);
     }
 }
 
@@ -166,6 +178,16 @@ static Value native_log(int argCount, Value* args) {
 static Value native_exp(int argCount, Value* args) {
     if (argCount < 1 || !IS_NUMBER(args[0])) return NUMBER_VAL(0);
     return NUMBER_VAL(exp(AS_NUMBER(args[0])));
+}
+
+static long long randIntInclusive(long long lo, long long hi) {
+    if (lo >= hi) return lo;
+    double span = (double)hi - (double)lo + 1.0;
+    double unit = (double)rand() / ((double)RAND_MAX + 1.0);
+    long long offset = (long long)floor(unit * span);
+    if (offset < 0) offset = 0;
+    if ((double)lo + (double)offset > (double)hi) return hi;
+    return lo + offset;
 }
 
 // random() - Random number [0, 1)
@@ -176,10 +198,7 @@ static Value native_random(int argCount, Value* args) {
         return NUMBER_VAL(random_part);
     }
 
-    // If arguments are provided, behave like randint (User request: "no decimals")
-    // random(max) -> [0, max]
-    // random(min, max) -> [min, max]
-    
+    // If arguments are provided, behave like randint
     double min = 0.0;
     double max = 1.0;
 
@@ -191,6 +210,7 @@ static Value native_random(int argCount, Value* args) {
         min = AS_NUMBER(args[0]);
         max = AS_NUMBER(args[1]);
     }
+    if (!isfinite(min) || !isfinite(max)) return NUMBER_VAL(0);
 
     if (min > max) {
         double temp = min;
@@ -198,15 +218,9 @@ static Value native_random(int argCount, Value* args) {
         max = temp;
     }
 
-    // Return integer
     long long min_int = (long long)min;
     long long max_int = (long long)max;
-    long long range = max_int - min_int + 1;
-    
-    // Safety check for range 0 or negative (though swapped above)
-    if (range <= 0) return NUMBER_VAL(min_int);
-
-    return NUMBER_VAL((double)(min_int + (rand() % range)));
+    return NUMBER_VAL((double)randIntInclusive(min_int, max_int));
 }
 
 // randint(min, max) - Random integer in [min, max]
@@ -214,18 +228,18 @@ static Value native_randint(int argCount, Value* args) {
     if (argCount < 2 || !IS_NUMBER(args[0]) || !IS_NUMBER(args[1])) {
         return NUMBER_VAL(0);
     }
-    
-    int min = (int)AS_NUMBER(args[0]);
-    int max = (int)AS_NUMBER(args[1]);
-    
+    double dMin = AS_NUMBER(args[0]);
+    double dMax = AS_NUMBER(args[1]);
+    if (!isfinite(dMin) || !isfinite(dMax)) return NUMBER_VAL(0);
+
+    long long min = (long long)dMin;
+    long long max = (long long)dMax;
     if (min > max) {
-        int temp = min;
+        long long temp = min;
         min = max;
         max = temp;
     }
-    
-    int range = max - min + 1;
-    return NUMBER_VAL(min + (rand() % range));
+    return NUMBER_VAL((double)randIntInclusive(min, max));
 }
 
 // seed(val)
