@@ -61,6 +61,8 @@ struct VM {
   
   // Exception handling
   jmp_buf exceptionJump;
+  bool hasExceptionJump;
+  bool hadRuntimeError;
   
   // Observability / Metrics
   struct {
