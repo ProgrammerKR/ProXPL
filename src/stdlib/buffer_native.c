@@ -75,7 +75,8 @@ static Value native_buf_alloc(int argCount, Value* args) {
     if (!b) return NIL_VAL;
     ObjString* tag = copyString("Buffer", 6);
     push(&vm, OBJ_VAL(tag));
-    ObjForeign* f = newForeign(tag, (void*)b, buf_free_cb);
+    ObjForeign* f = newForeign(tag, (void*)b, NULL);
+    f->finalizer = buf_free_cb;
     pop(&vm);
     return OBJ_VAL(f);
 }
