@@ -78,7 +78,8 @@ static Value native_platform(int argCount, Value* args) {
 // version() - Get ProXPL version
 static Value native_version(int argCount, Value* args) {
     (void)argCount; (void)args;
-    return OBJ_VAL(copyString("ProXPL 1.0.0", 12));
+    const char* ver = "ProXPL " PROXPL_VERSION_STRING;
+    return OBJ_VAL(copyString(ver, (int)strlen(ver)));
 }
 
 // exec(command) - Execute shell command

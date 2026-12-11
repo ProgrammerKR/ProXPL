@@ -33,7 +33,7 @@ void registerStdLib(VM *vm);
 static void repl(VM *vm) {
   char line[1024];
 
-  printf("ProXPL v1.0 REPL\n");
+  printf("ProXPL v%s REPL\n", PROXPL_VERSION_STRING);
   printf("Type 'exit' to quit\n\n");
 
   for (;;) {

@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "../../../include/common.h"
 #include "../../../include/sha256.h"
 #include "../../../include/file_utils.h"
 
@@ -44,11 +45,11 @@ static void url_encode(const char* src, char* dst, size_t dstCap) {
 }
 
 void prm_version() {
-    printf("prm v1.3.3 (ProXPL v1.3.3)\n");
+    printf("prm v%s (ProXPL v%s)\n", PROXPL_VERSION_STRING, PROXPL_VERSION_STRING);
 }
 
 void prm_help() {
-    printf("ProX Resource Manager (prm) v1.3.3\n");
+    printf("ProX Resource Manager (prm) v%s\n", PROXPL_VERSION_STRING);
     printf("Usage: prm <command> [options]\n\n");
 
     printf("Core Commands:\n");

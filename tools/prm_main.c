@@ -8,13 +8,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
+#include "../include/common.h"
 #include "../include/vm.h"
 #include "../src/prm/prm.h"
 
 void registerStdLib(VM* pVM);
 
 void print_help() {
-    printf("ProX Resource Manager (v0.5.0)\n");
+    printf("ProX Resource Manager (v%s)\n", PROXPL_VERSION_STRING);
     printf("Usage: prm <command> [args]\n\n");
     
     printf("Core Commands:\n");

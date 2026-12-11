@@ -1,3 +1,4 @@
+#include "../include/common.h"
 #include "../include/wasm_gen.h"
 #include "../include/object.h"
 #include <stdio.h>
@@ -401,7 +402,7 @@ bool emitWasmJsGlue(const char* outJsPath, const char* wasmFileName) {
     FILE* f = fopen(outJsPath, "w");
     if (!f) return false;
 
-    fprintf(f, "// ProXPL v1.6.3 (Wasm World) Runtime Glue Code\n");
+    fprintf(f, "// ProXPL v%s Runtime Glue Code\n", PROXPL_VERSION_STRING);
     fprintf(f, "export async function initProXPL(wasmUrl = './%s') {\n", wasmFileName);
     fprintf(f, "  let wasmMemory = null;\n");
     fprintf(f, "  const textDecoder = new TextDecoder('utf-8');\n\n");
@@ -468,7 +469,7 @@ bool emitWasmHtmlRunner(const char* outHtmlPath, const char* jsFileName, const c
     fprintf(f, "    #console { background: #090d16; padding: 1rem; border-radius: 8px; font-family: monospace; min-height: 100px; white-space: pre-wrap; }\n");
     fprintf(f, "  </style>\n</head>\n<body>\n");
     fprintf(f, "  <div class=\"card\">\n");
-    fprintf(f, "    <h1>ProXPL v1.6.3 Wasm World</h1>\n");
+    fprintf(f, "    <h1>ProXPL v%s Wasm</h1>\n", PROXPL_VERSION_STRING);
     fprintf(f, "    <p>Running WebAssembly compilation target in browser:</p>\n");
     fprintf(f, "    <div id=\"console\">Loading Wasm module...</div>\n");
     fprintf(f, "  </div>\n");
