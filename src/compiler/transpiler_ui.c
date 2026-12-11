@@ -1,22 +1,17 @@
 #include "transpiler_ui.h"
 #include "object.h"
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
 
-#ifdef _WIN32
-#include <direct.h>
-#define MKDIR(path) _mkdir(path)
-#else
-#include <sys/stat.h>
-#define MKDIR(path) mkdir(path, 0777)
-#endif
-
 static void transpileStmt(Stmt *stmt, FILE *html, FILE *js, int indent);
 static void transpileExpr(Expr *expr, FILE *out, bool isJS);
 
 static void escapeHtml(const char* str, FILE* out) {
+    if (!str || !out) return;
     while (*str) {
         if (*str == '<') fprintf(out, "&lt;");
         else if (*str == '>') fprintf(out, "&gt;");
@@ -27,6 +22,14 @@ static void escapeHtml(const char* str, FILE* out) {
         str++;
     }
 }
+
+#ifdef _WIN32
+#include <direct.h>
+#define MKDIR(path) _mkdir(path)
+#else
+#include <sys/stat.h>
+#define MKDIR(path) mkdir(path, 0777)
+#endif
 
 static void printIndent(FILE *out, int level) {
     for (int i = 0; i < level; i++) fprintf(out, "  ");
@@ -205,7 +208,8 @@ static void transpileStmt(Stmt *stmt, FILE *html, FILE *js, int indent) {
 
         case STMT_UI_COMPONENT: {
             if (!html) break;
-            const char *htmlTag = mapTag(stmt->as.ui_component.tag);
+            const char *rawTag = stmt->as.ui_component.tag ? stmt->as.ui_component.tag : "Container";
+            const char *htmlTag = mapTag(rawTag);
             printIndent(html, indent);
             fprintf(html, "<%s", htmlTag);
 
@@ -213,48 +217,49 @@ static void transpileStmt(Stmt *stmt, FILE *html, FILE *js, int indent) {
             DictPairList *props = stmt->as.ui_component.props;
             Expr *innerTextValue = NULL;
 
-            for (int i = 0; i < props->count; i++) {
-                const char *rawKey  = (props->items[i].key && props->items[i].key->type == EXPR_VARIABLE)
-                                       ? props->items[i].key->as.variable.name : NULL;
-                const char *mappedKey = rawKey ? mapPropName(rawKey) : NULL;
-                bool isVariableValue = (props->items[i].value && props->items[i].value->type == EXPR_VARIABLE);
+            if (props) {
+                for (int i = 0; i < props->count; i++) {
+                    const char *rawKey  = (props->items[i].key && props->items[i].key->type == EXPR_VARIABLE)
+                                           ? props->items[i].key->as.variable.name : NULL;
+                    const char *mappedKey = rawKey ? mapPropName(rawKey) : NULL;
+                    bool isVariableValue = (props->items[i].value && props->items[i].value->type == EXPR_VARIABLE);
 
-                // Special handling for 'value' prop on non-form elements
-                if (rawKey && strcmp(rawKey, "value") == 0) {
-                    if (strcmp(htmlTag, "input") != 0 && strcmp(htmlTag, "option") != 0 && 
-                        strcmp(htmlTag, "textarea") != 0 && strcmp(htmlTag, "select") != 0 &&
-                        strcmp(htmlTag, "progress") != 0 && strcmp(htmlTag, "meter") != 0) {
-                        
-                        // If literal string, inject as inner text
-                        if (props->items[i].value && props->items[i].value->type == EXPR_LITERAL && IS_STRING(props->items[i].value->as.literal.value)) {
-                            innerTextValue = props->items[i].value;
-                            continue; // Skip emitting this attribute
-                        } else {
-                            // Any other expression becomes a reactive x-text attribute
-                            mappedKey = "x-text";
-                            isVariableValue = false; // x-text is natively reactive, do not prefix with ':'
+                    // Special handling for 'value' prop on non-form elements
+                    if (rawKey && strcmp(rawKey, "value") == 0) {
+                        if (strcmp(htmlTag, "input") != 0 && strcmp(htmlTag, "option") != 0 && 
+                            strcmp(htmlTag, "textarea") != 0 && strcmp(htmlTag, "select") != 0 &&
+                            strcmp(htmlTag, "progress") != 0 && strcmp(htmlTag, "meter") != 0) {
+                            
+                            // If literal string, inject as inner text
+                            if (props->items[i].value && props->items[i].value->type == EXPR_LITERAL && IS_STRING(props->items[i].value->as.literal.value)) {
+                                innerTextValue = props->items[i].value;
+                                continue; // Skip emitting this attribute
+                            } else {
+                                // Any other expression becomes a reactive x-text attribute
+                                mappedKey = "x-text";
+                                isVariableValue = false; // x-text is natively reactive, do not prefix with ':'
+                            }
                         }
                     }
-                }
 
-                fprintf(html, " ");
-                if (mappedKey) {
-                    // Only add ':' reactive prefix for plain HTML attribute bindings.
-                    // Event handlers (@click etc.) and Alpine directives (x-model, x-show etc.)
-                    // must NOT be prefixed with ':'.
-                    bool isEventHandler = (mappedKey[0] == '@');
-                    bool isAlpineDirective = (mappedKey[0] == 'x' && mappedKey[1] == '-');
-                    if (isVariableValue && !isEventHandler && !isAlpineDirective) {
-                         fprintf(html, ":%s", mappedKey);
-                    } else {
-                         fprintf(html, "%s", mappedKey);
+                    fprintf(html, " ");
+                    if (mappedKey) {
+                        bool isEventHandler = (mappedKey[0] == '@');
+                        bool isAlpineDirective = (mappedKey[0] == 'x' && mappedKey[1] == '-');
+                        if (isVariableValue && !isEventHandler && !isAlpineDirective) {
+                             fprintf(html, ":%s", mappedKey);
+                        } else {
+                             fprintf(html, "%s", mappedKey);
+                        }
+                    } else if (props->items[i].key) {
+                        transpileExpr(props->items[i].key, html, false);
                     }
-                } else {
-                    transpileExpr(props->items[i].key, html, false);
+                    fprintf(html, "=\"");
+                    if (props->items[i].value) {
+                        transpileExpr(props->items[i].value, html, false);
+                    }
+                    fprintf(html, "\"");
                 }
-                fprintf(html, "=\"");
-                transpileExpr(props->items[i].value, html, false);
-                fprintf(html, "\"");
             }
 
             if (isSelfClosing(htmlTag)) {
@@ -270,8 +275,7 @@ static void transpileStmt(Stmt *stmt, FILE *html, FILE *js, int indent) {
 
             // Children
             if (stmt->as.ui_component.children && stmt->as.ui_component.children->count > 0) {
-                if (!innerTextValue) fprintf(html, "\n");
-                else fprintf(html, "\n");
+                fprintf(html, "\n");
                 for (int i = 0; i < stmt->as.ui_component.children->count; i++) {
                     transpileStmt(stmt->as.ui_component.children->items[i], html, js, indent + 1);
                 }
@@ -284,9 +288,14 @@ static void transpileStmt(Stmt *stmt, FILE *html, FILE *js, int indent) {
         case STMT_UI_WINDOW: {
             if (!html) break;
             printIndent(html, indent);
-            fprintf(html, "<div id=\"window-%s\" class=\"prox-window\">\n", stmt->as.ui_window.name);
-            for (int i = 0; i < stmt->as.ui_window.body->count; i++) {
-                transpileStmt(stmt->as.ui_window.body->items[i], html, js, indent + 1);
+            const char *winName = stmt->as.ui_window.name ? stmt->as.ui_window.name : "main";
+            fprintf(html, "<div id=\"window-");
+            escapeHtml(winName, html);
+            fprintf(html, "\" class=\"prox-window\">\n");
+            if (stmt->as.ui_window.body) {
+                for (int i = 0; i < stmt->as.ui_window.body->count; i++) {
+                    transpileStmt(stmt->as.ui_window.body->items[i], html, js, indent + 1);
+                }
             }
             printIndent(html, indent);
             fprintf(html, "</div>\n");
@@ -295,18 +304,88 @@ static void transpileStmt(Stmt *stmt, FILE *html, FILE *js, int indent) {
 
         case STMT_EXPRESSION:
             // Handle text content or JS expressions
+            if (!stmt->as.expression.expression) break;
             if (html && !js) { 
-                if (stmt->as.expression.expression->type == EXPR_VARIABLE) {
-                    // Reactive text
-                    fprintf(html, "<span x-text=\"%s\"></span>", stmt->as.expression.expression->as.variable.name);
+                if (stmt->as.expression.expression->type == EXPR_VARIABLE &&
+                    stmt->as.expression.expression->as.variable.name) {
+                    fprintf(html, "<span x-text=\"");
+                    escapeHtml(stmt->as.expression.expression->as.variable.name, html);
+                    fprintf(html, "\"></span>");
                 } else if (stmt->as.expression.expression->type == EXPR_LITERAL) {
                     transpileExpr(stmt->as.expression.expression, html, false);
                 }
-                // Skip assignments or other complex exprs in HTML output
             } else if (js) {
                 printIndent(js, indent);
                 transpileExpr(stmt->as.expression.expression, js, true);
                 fprintf(js, ";\n");
+            }
+            break;
+
+        case STMT_VAR_DECL:
+            if (js && stmt->as.var_decl.name) {
+                printIndent(js, indent);
+                fprintf(js, "%s %s = ", stmt->as.var_decl.is_const ? "const" : "let", stmt->as.var_decl.name);
+                if (stmt->as.var_decl.initializer) {
+                    transpileExpr(stmt->as.var_decl.initializer, js, true);
+                } else {
+                    fprintf(js, "null");
+                }
+                fprintf(js, ";\n");
+            }
+            break;
+
+        case STMT_RETURN:
+            if (js) {
+                printIndent(js, indent);
+                fprintf(js, "return");
+                if (stmt->as.return_stmt.value) {
+                    fprintf(js, " ");
+                    transpileExpr(stmt->as.return_stmt.value, js, true);
+                }
+                fprintf(js, ";\n");
+            }
+            break;
+
+        case STMT_BLOCK:
+            if (stmt->as.block.statements) {
+                for (int i = 0; i < stmt->as.block.statements->count; i++) {
+                    transpileStmt(stmt->as.block.statements->items[i], html, js, indent);
+                }
+            }
+            break;
+
+        case STMT_IF:
+            if (js && stmt->as.if_stmt.condition) {
+                printIndent(js, indent);
+                fprintf(js, "if (");
+                transpileExpr(stmt->as.if_stmt.condition, js, true);
+                fprintf(js, ") {\n");
+                if (stmt->as.if_stmt.then_branch) {
+                    transpileStmt(stmt->as.if_stmt.then_branch, NULL, js, indent + 1);
+                }
+                printIndent(js, indent);
+                fprintf(js, "}");
+                if (stmt->as.if_stmt.else_branch) {
+                    fprintf(js, " else {\n");
+                    transpileStmt(stmt->as.if_stmt.else_branch, NULL, js, indent + 1);
+                    printIndent(js, indent);
+                    fprintf(js, "}");
+                }
+                fprintf(js, "\n");
+            }
+            break;
+
+        case STMT_WHILE:
+            if (js && stmt->as.while_stmt.condition) {
+                printIndent(js, indent);
+                fprintf(js, "while (");
+                transpileExpr(stmt->as.while_stmt.condition, js, true);
+                fprintf(js, ") {\n");
+                if (stmt->as.while_stmt.body) {
+                    transpileStmt(stmt->as.while_stmt.body, NULL, js, indent + 1);
+                }
+                printIndent(js, indent);
+                fprintf(js, "}\n");
             }
             break;
 
@@ -317,19 +396,20 @@ static void transpileStmt(Stmt *stmt, FILE *html, FILE *js, int indent) {
 }
 
 static void transpileExpr(Expr *expr, FILE *out, bool isJS) {
-    if (!expr) return;
+    if (!expr || !out) return;
     switch (expr->type) {
         case EXPR_LITERAL:
             if (IS_STRING(expr->as.literal.value)) {
                 if (isJS) {
                     fprintf(out, "\"");
                     const char* s = AS_CSTRING(expr->as.literal.value);
-                    while (*s) {
+                    while (s && *s) {
                         switch (*s) {
                             case '"':  fprintf(out, "\\\""); break;
                             case '\\': fprintf(out, "\\\\"); break;
                             case '\n': fprintf(out, "\\n");  break;
                             case '\r': fprintf(out, "\\r");  break;
+                            case '\t': fprintf(out, "\\t");  break;
                             default:   fputc(*s, out);       break;
                         }
                         s++;
@@ -340,7 +420,8 @@ static void transpileExpr(Expr *expr, FILE *out, bool isJS) {
                 }
             } else if (IS_NUMBER(expr->as.literal.value)) {
                 double n = AS_NUMBER(expr->as.literal.value);
-                if (n == (long long)n) {
+                if (isfinite(n) && n >= (double)LLONG_MIN && n < 9223372036854775808.0 &&
+                    n == (double)(long long)n) {
                     fprintf(out, "%lld", (long long)n);
                 } else {
                     fprintf(out, "%g", n);
@@ -354,23 +435,71 @@ static void transpileExpr(Expr *expr, FILE *out, bool isJS) {
 
         case EXPR_VARIABLE:
             if (isJS) fprintf(out, "this.");
-            fprintf(out, "%s", expr->as.variable.name);
+            fprintf(out, "%s", expr->as.variable.name ? expr->as.variable.name : "");
             break;
 
         case EXPR_ASSIGN:
             if (isJS) fprintf(out, "this.");
-            fprintf(out, "%s = ", expr->as.assign.name);
+            fprintf(out, "%s = ", expr->as.assign.name ? expr->as.assign.name : "");
             if (expr->as.assign.value) transpileExpr(expr->as.assign.value, out, isJS);
+            break;
+
+        case EXPR_GROUPING:
+            fprintf(out, "(");
+            transpileExpr(expr->as.grouping.expression, out, isJS);
+            fprintf(out, ")");
+            break;
+
+        case EXPR_UNARY:
+            fprintf(out, "%s", expr->as.unary.operator ? expr->as.unary.operator : "");
+            transpileExpr(expr->as.unary.right, out, isJS);
             break;
 
         case EXPR_BINARY:
             transpileExpr(expr->as.binary.left, out, isJS);
-            fprintf(out, " %s ", expr->as.binary.operator);
+            fprintf(out, " %s ", expr->as.binary.operator ? expr->as.binary.operator : "+");
             transpileExpr(expr->as.binary.right, out, isJS);
             break;
 
+        case EXPR_LOGICAL:
+            transpileExpr(expr->as.logical.left, out, isJS);
+            fprintf(out, " %s ", expr->as.logical.operator ? expr->as.logical.operator : "&&");
+            transpileExpr(expr->as.logical.right, out, isJS);
+            break;
+
+        case EXPR_TERNARY:
+            transpileExpr(expr->as.ternary.condition, out, isJS);
+            fprintf(out, " ? ");
+            transpileExpr(expr->as.ternary.true_branch, out, isJS);
+            fprintf(out, " : ");
+            transpileExpr(expr->as.ternary.false_branch, out, isJS);
+            break;
+
+        case EXPR_CALL:
+            if (expr->as.call.callee) {
+                if (expr->as.call.callee->type == EXPR_VARIABLE && expr->as.call.callee->as.variable.name) {
+                    fprintf(out, "%s", expr->as.call.callee->as.variable.name);
+                } else {
+                    transpileExpr(expr->as.call.callee, out, isJS);
+                }
+            }
+            fprintf(out, "(");
+            if (expr->as.call.arguments) {
+                for (int i = 0; i < expr->as.call.arguments->count; i++) {
+                    if (i > 0) fprintf(out, ", ");
+                    transpileExpr(expr->as.call.arguments->items[i], out, isJS);
+                }
+            }
+            fprintf(out, ")");
+            break;
+
+        case EXPR_GET:
+            transpileExpr(expr->as.get.object, out, isJS);
+            fprintf(out, ".%s", expr->as.get.name ? expr->as.get.name : "");
+            break;
+
         default:
-            fprintf(out, "[expr]");
+            fprintf(out, "null");
             break;
     }
 }
@@ -455,6 +584,11 @@ static void emitBaseStyles(FILE *css, const char *appName) {
     fprintf(css, "span {\n");
     fprintf(css, "  font-size: 1.1rem;\n");
     fprintf(css, "}\n\n");
+
+    fprintf(css, "@keyframes zoomIn {\n");
+    fprintf(css, "  from { transform: scale(0.85); opacity: 0; }\n");
+    fprintf(css, "  to   { transform: scale(1);    opacity: 1; }\n");
+    fprintf(css, "}\n\n");
 }
 
 // =====================================================
@@ -462,11 +596,12 @@ static void emitBaseStyles(FILE *css, const char *appName) {
 //  Used by runFile() for quick previews
 // =====================================================
 void transpileUIApp(Stmt *appStmt, const char *outputDir) {
-    if (appStmt->type != STMT_UI_APP) return;
+    if (!appStmt || !outputDir || appStmt->type != STMT_UI_APP) return;
+    const char *appName = appStmt->as.ui_app.name ? appStmt->as.ui_app.name : "ProXPL App";
 
     MKDIR(outputDir);
 
-    char htmlPath[512], cssPath[512], jsPath[512];
+    char htmlPath[1024], cssPath[1024], jsPath[1024];
     snprintf(htmlPath, sizeof(htmlPath), "%s/index.html", outputDir);
     snprintf(cssPath, sizeof(cssPath), "%s/style.css",  outputDir);
     snprintf(jsPath, sizeof(jsPath), "%s/app.js",     outputDir);
@@ -485,7 +620,7 @@ void transpileUIApp(Stmt *appStmt, const char *outputDir) {
     fprintf(html, "  <meta charset=\"UTF-8\">\n");
     fprintf(html, "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n");
     fprintf(html, "  <title>");
-    escapeHtml(appStmt->as.ui_app.name, html);
+    escapeHtml(appName, html);
     fprintf(html, "</title>\n");
     fprintf(html, "  <link rel=\"stylesheet\" href=\"style.css\">\n");
     fprintf(html, "  <script src=\"https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js\" defer></script>\n");
@@ -496,15 +631,17 @@ void transpileUIApp(Stmt *appStmt, const char *outputDir) {
     StmtList *body = appStmt->as.ui_app.body;
 
     // Pass 1: emit Window/Component HTML structure (no JS)
-    for (int i = 0; i < body->count; i++) {
-        transpileStmt(body->items[i], html, NULL, 1);
-    }
+    if (body) {
+        for (int i = 0; i < body->count; i++) {
+            transpileStmt(body->items[i], html, NULL, 1);
+        }
 
-    // Pass 2: emit State + Action into app.js
-    for (int i = 0; i < body->count; i++) {
-        Stmt *s = body->items[i];
-        if (s->type == STMT_UI_STATE || s->type == STMT_UI_ACTION) {
-            transpileStmt(s, NULL, js, 2);
+        // Pass 2: emit State + Action into app.js
+        for (int i = 0; i < body->count; i++) {
+            Stmt *s = body->items[i];
+            if (s && (s->type == STMT_UI_STATE || s->type == STMT_UI_ACTION)) {
+                transpileStmt(s, NULL, js, 2);
+            }
         }
     }
 
@@ -513,7 +650,7 @@ void transpileUIApp(Stmt *appStmt, const char *outputDir) {
     fprintf(html, "</body>\n</html>\n");
 
     // Emit base styles to style.css
-    emitBaseStyles(css, appStmt->as.ui_app.name);
+    emitBaseStyles(css, appName);
 
     fclose(html);
     fclose(css);
@@ -531,14 +668,14 @@ void transpileUIApp(Stmt *appStmt, const char *outputDir) {
 //  with Google Fonts, Font Awesome, Alpine.js, CSS reset
 // =====================================================
 void transpileUIAppWeb(Stmt *appStmt, const char *outputDir) {
-    if (appStmt->type != STMT_UI_APP) return;
+    if (!appStmt || !outputDir || appStmt->type != STMT_UI_APP) return;
 
-    const char *appName = appStmt->as.ui_app.name;
+    const char *appName = appStmt->as.ui_app.name ? appStmt->as.ui_app.name : "ProXPL App";
 
     // Create output directory
     MKDIR(outputDir);
 
-    char htmlPath[512], cssPath[512], jsPath[512];
+    char htmlPath[1024], cssPath[1024], jsPath[1024];
     snprintf(htmlPath, sizeof(htmlPath), "%s/index.html", outputDir);
     snprintf(cssPath, sizeof(cssPath), "%s/style.css",  outputDir);
     snprintf(jsPath, sizeof(jsPath), "%s/app.js",     outputDir);
@@ -592,8 +729,10 @@ void transpileUIAppWeb(Stmt *appStmt, const char *outputDir) {
     //  Transpile UI body statements
     // ─────────────────────────────────────────────
     StmtList *body = appStmt->as.ui_app.body;
-    for (int i = 0; i < body->count; i++) {
-        transpileStmt(body->items[i], html, NULL, 1);
+    if (body) {
+        for (int i = 0; i < body->count; i++) {
+            transpileStmt(body->items[i], html, NULL, 1);
+        }
     }
 
     // Close HTML
@@ -640,11 +779,6 @@ void transpileUIAppWeb(Stmt *appStmt, const char *outputDir) {
     fprintf(css, "@keyframes slideDown {\n");
     fprintf(css, "  from { transform: translateY(-20px); opacity: 0; }\n");
     fprintf(css, "  to   { transform: translateY(0);     opacity: 1; }\n");
-    fprintf(css, "}\n\n");
-
-    fprintf(css, "@keyframes zoomIn {\n");
-    fprintf(css, "  from { transform: scale(0.85); opacity: 0; }\n");
-    fprintf(css, "  to   { transform: scale(1);    opacity: 1; }\n");
     fprintf(css, "}\n\n");
 
     fprintf(css, "@keyframes bounce {\n");
@@ -726,10 +860,12 @@ void transpileUIAppWeb(Stmt *appStmt, const char *outputDir) {
     fprintf(js, "  Alpine.data('app', () => ({\n");
 
     // Re-scan body to emit state + actions only into JS
-    for (int i = 0; i < body->count; i++) {
-        Stmt *s = body->items[i];
-        if (s->type == STMT_UI_STATE || s->type == STMT_UI_ACTION) {
-            transpileStmt(s, NULL, js, 2);
+    if (body) {
+        for (int i = 0; i < body->count; i++) {
+            Stmt *s = body->items[i];
+            if (s && (s->type == STMT_UI_STATE || s->type == STMT_UI_ACTION)) {
+                transpileStmt(s, NULL, js, 2);
+            }
         }
     }
 
