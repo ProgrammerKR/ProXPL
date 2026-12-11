@@ -47,9 +47,11 @@ FormatConfig loadFormatConfig(const char* configPath) {
 static char* readFile(const char* path) {
     FILE* file = fopen(path, "rb");
     if (!file) return NULL;
-    fseek(file, 0L, SEEK_END);
-    size_t fileSize = ftell(file);
+    if (fseek(file, 0L, SEEK_END) != 0) { fclose(file); return NULL; }
+    long size = ftell(file);
+    if (size < 0) { fclose(file); return NULL; }
     rewind(file);
+    size_t fileSize = (size_t)size;
     char* buffer = (char*)malloc(fileSize + 1);
     if (!buffer) { fclose(file); return NULL; }
     size_t bytesRead = fread(buffer, sizeof(char), fileSize, file);
@@ -66,13 +68,28 @@ static bool writeFile(const char* path, const char* content) {
     return true;
 }
 
+static bool appendFmtChar(char** out, size_t* outIdx, size_t* outCap, char c) {
+    if (*outIdx + 2 > *outCap) {
+        size_t newCap = (*outCap) * 2;
+        char* grown = (char*)realloc(*out, newCap);
+        if (!grown) return false;
+        *out = grown;
+        *outCap = newCap;
+    }
+    (*out)[(*outIdx)++] = c;
+    return true;
+}
+
 char* formatSource(const char* source, const FormatConfig* config) {
     if (!source) return NULL;
     FormatConfig cfg = config ? *config : loadFormatConfig(NULL);
+    if (cfg.indentSize < 0) cfg.indentSize = 0;
+    if (cfg.indentSize > 16) cfg.indentSize = 16;
 
     size_t srcLen = strlen(source);
     size_t outCap = srcLen * 2 + 1024;
     char* out = (char*)malloc(outCap);
+    if (!out) return NULL;
     size_t outIdx = 0;
 
     int indentLevel = 0;
@@ -81,62 +98,53 @@ char* formatSource(const char* source, const FormatConfig* config) {
     bool inString = false;
     char strQuote = 0;
     bool inTemplate = false;
+    bool inBlockComment = false;
 
     while (*p) {
+        if (inBlockComment) {
+            if (!appendFmtChar(&out, &outIdx, &outCap, *p)) { free(out); return NULL; }
+            if (*p == '*' && *(p + 1) == '/') {
+                p++;
+                if (!appendFmtChar(&out, &outIdx, &outCap, *p)) { free(out); return NULL; }
+                inBlockComment = false;
+            }
+            if (*p == '\n') atLineStart = true;
+            else atLineStart = false;
+            p++;
+            continue;
+        }
+
         if (inString) {
-            out[outIdx++] = *p;
+            if (!appendFmtChar(&out, &outIdx, &outCap, *p)) { free(out); return NULL; }
             if (*p == '\\' && *(p + 1)) {
                 p++;
-                out[outIdx++] = *p;
+                if (!appendFmtChar(&out, &outIdx, &outCap, *p)) { free(out); return NULL; }
             } else if (*p == strQuote) {
                 inString = false;
             }
+            atLineStart = (*p == '\n');
             p++;
-            atLineStart = false;
             continue;
         }
 
         if (inTemplate) {
-            out[outIdx++] = *p;
+            if (!appendFmtChar(&out, &outIdx, &outCap, *p)) { free(out); return NULL; }
             if (*p == '\\' && *(p + 1)) {
                 p++;
-                out[outIdx++] = *p;
+                if (!appendFmtChar(&out, &outIdx, &outCap, *p)) { free(out); return NULL; }
             } else if (*p == '`') {
                 inTemplate = false;
             }
+            atLineStart = (*p == '\n');
             p++;
-            atLineStart = false;
             continue;
         }
 
-        if (*p == '"' || *p == '\'') {
-            inString = true;
-            strQuote = *p;
-            out[outIdx++] = *p++;
-            atLineStart = false;
-            continue;
-        }
-
-        if (*p == '`') {
-            inTemplate = true;
-            out[outIdx++] = *p++;
-            atLineStart = false;
-            continue;
-        }
-
-        // Line comments
-        if (*p == '/' && *(p + 1) == '/') {
-            while (*p && *p != '\n') {
-                out[outIdx++] = *p++;
-            }
-            continue;
-        }
-
-        // Leading whitespace on new line
+        // Leading whitespace on new line (runs before comments/strings/tokens)
         if (atLineStart) {
             while (*p == ' ' || *p == '\t') p++;
             if (*p == '\n') {
-                out[outIdx++] = '\n';
+                if (!appendFmtChar(&out, &outIdx, &outCap, '\n')) { free(out); return NULL; }
                 p++;
                 continue;
             }
@@ -148,34 +156,67 @@ char* formatSource(const char* source, const FormatConfig* config) {
 
             int spaces = indentLevel * cfg.indentSize;
             if (cfg.useTabs) {
-                for (int i = 0; i < indentLevel; i++) out[outIdx++] = '\t';
+                for (int i = 0; i < indentLevel; i++) {
+                    if (!appendFmtChar(&out, &outIdx, &outCap, '\t')) { free(out); return NULL; }
+                }
             } else {
-                for (int i = 0; i < spaces; i++) out[outIdx++] = ' ';
+                for (int i = 0; i < spaces; i++) {
+                    if (!appendFmtChar(&out, &outIdx, &outCap, ' ')) { free(out); return NULL; }
+                }
             }
             atLineStart = false;
         }
 
+        if (*p == '"' || *p == '\'') {
+            inString = true;
+            strQuote = *p;
+            if (!appendFmtChar(&out, &outIdx, &outCap, *p++)) { free(out); return NULL; }
+            continue;
+        }
+
+        if (*p == '`') {
+            inTemplate = true;
+            if (!appendFmtChar(&out, &outIdx, &outCap, *p++)) { free(out); return NULL; }
+            continue;
+        }
+
+        // Block comments
+        if (*p == '/' && *(p + 1) == '*') {
+            inBlockComment = true;
+            if (!appendFmtChar(&out, &outIdx, &outCap, *p++)) { free(out); return NULL; }
+            if (!appendFmtChar(&out, &outIdx, &outCap, *p++)) { free(out); return NULL; }
+            continue;
+        }
+
+        // Line comments
+        if (*p == '/' && *(p + 1) == '/') {
+            while (*p && *p != '\n') {
+                if (!appendFmtChar(&out, &outIdx, &outCap, *p++)) { free(out); return NULL; }
+            }
+            continue;
+        }
+
         if (*p == '{') {
-            out[outIdx++] = '{';
+            if (!appendFmtChar(&out, &outIdx, &outCap, '{')) { free(out); return NULL; }
             indentLevel++;
             p++;
             continue;
         }
 
         if (*p == '}') {
-            out[outIdx++] = '}';
+            if (!appendFmtChar(&out, &outIdx, &outCap, '}')) { free(out); return NULL; }
             p++;
             continue;
         }
 
         if (*p == '\n') {
-            out[outIdx++] = '\n';
+            if (!appendFmtChar(&out, &outIdx, &outCap, '\n')) { free(out); return NULL; }
             atLineStart = true;
             p++;
             continue;
         }
 
-        out[outIdx++] = *p++;
+        if (!appendFmtChar(&out, &outIdx, &outCap, *p++)) { free(out); return NULL; }
     }
 
     out[outIdx] = '\0';
@@ -205,6 +246,7 @@ int formatPath(const char* path, bool checkOnly, const FormatConfig* config) {
         char* source = readFile(path);
         if (!source) return 0;
         char* formatted = formatSource(source, config);
+        if (!formatted) { free(source); return 0; }
         bool modified = (strcmp(source, formatted) != 0);
         if (modified) {
             if (checkOnly) {
