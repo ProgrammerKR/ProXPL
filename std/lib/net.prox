@@ -1,11 +1,29 @@
 use std.native.net;
 
 class Net {
+    static func tcpListener(host, port) {
+        return net.tcp_listener(to_string(host), port);
+    }
+
+    static func accept(listener) {
+        return net.accept(listener);
+    }
+
+    static func read(conn) {
+        return net.read(conn);
+    }
+
+    static func write(conn, data) {
+        return net.write(conn, to_string(data));
+    }
+
     static func get(url) {
-        return native.net.http_get(to_string(url));
+        print("[Net] HTTP GET not implemented in std.native.net for URL: " + to_string(url));
+        return null;
     }
     
     static func post(url, body) {
-        return native.net.http_post(to_string(url), to_string(body));
+        print("[Net] HTTP POST not implemented in std.native.net for URL: " + to_string(url));
+        return null;
     }
 }
