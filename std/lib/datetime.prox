@@ -1,3 +1,5 @@
+use std.native.time;
+
 // DateTime Library for ProXPL
 // Provides date and time manipulation and formatting
 
@@ -38,36 +40,32 @@ class DateTime {
     }
     
     func _parse() {
-        // Parse timestamp into components
-        // This is a simplified implementation
         let ts = floor(this.timestamp);
-        
-        // Calculate days since epoch (Jan 1, 1970)
         let days = floor(ts / DateTime.DAY);
-        let remaining = ts % DateTime.DAY;
-        
-        // Calculate time components
+        let remaining = ts - (days * DateTime.DAY);
+
         this.hour = floor(remaining / DateTime.HOUR);
-        remaining = remaining % DateTime.HOUR;
+        remaining = remaining - (this.hour * DateTime.HOUR);
         this.minute = floor(remaining / DateTime.MINUTE);
-        this.second = remaining % DateTime.MINUTE;
-        
-        // Simplified year/month/day calculation
-        // Approximate: 365.25 days per year
-        this.year = 1970 + floor(days / 365.25);
-        let dayOfYear = days % 365;
-        
-        // Simplified month calculation
-        this.month = floor(dayOfYear / 30) + 1;
-        this.day = (dayOfYear % 30) + 1;
-        
-        if (this.month > 12) this.month = 12;
-        if (this.day > 31) this.day = 31;
+        this.second = remaining - (this.minute * DateTime.MINUTE);
+
+        // Howard Hinnant civil-from-days algorithm
+        let z = days + 719468;
+        let era = floor((z >= 0 ? z : z - 146096) / 146097);
+        let doe = z - era * 146097;
+        let yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365);
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100));
+        let mp = floor((5 * doy + 2) / 153);
+        this.day = doy - floor((153 * mp + 2) / 5) + 1;
+        this.month = mp + (mp < 10 ? 3 : -9);
+        if (this.month <= 2) y = y + 1;
+        this.year = y;
     }
     
     // Static factory methods
     static func now() {
-        return DateTime(time());
+        return DateTime(time.now());
     }
     
     static func fromTimestamp(ts) {
@@ -75,26 +73,24 @@ class DateTime {
     }
     
     static func fromDate(year, month, day, hour, minute, second) {
-        // Simplified conversion to timestamp
-        let dt = DateTime(0);
-        dt.year = year;
-        dt.month = month;
-        dt.day = day;
-        dt.hour = hour != null ? hour : 0;
-        dt.minute = minute != null ? minute : 0;
-        dt.second = second != null ? second : 0;
-        
-        // Approximate timestamp calculation
-        let years = year - 1970;
-        let days = years * 365 + floor(years / 4); // Rough leap year adjustment
-        days = days + (month - 1) * 30 + day - 1;
-        
-        dt.timestamp = days * DateTime.DAY + 
-                      dt.hour * DateTime.HOUR + 
-                      dt.minute * DateTime.MINUTE + 
-                      dt.second;
-        
-        return dt;
+        let h = hour != null ? hour : 0;
+        let minVal = minute != null ? minute : 0;
+        let sec = second != null ? second : 0;
+
+        // Howard Hinnant days-from-civil algorithm
+        let y = month <= 2 ? year - 1 : year;
+        let era = floor((y >= 0 ? y : y - 399) / 400);
+        let yoe = y - era * 400;
+        let mAdj = month > 2 ? month - 3 : month + 9;
+        let doy = floor((153 * mAdj + 2) / 5) + day - 1;
+        let doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy;
+        let days = era * 146097 + doe - 719468;
+
+        let ts = days * DateTime.DAY +
+                 h * DateTime.HOUR +
+                 minVal * DateTime.MINUTE +
+                 sec;
+        return DateTime(ts);
     }
     
     // Getters
@@ -129,56 +125,50 @@ class DateTime {
     func getDayOfWeek() {
         // 0 = Sunday, 6 = Saturday
         let days = floor(this.timestamp / DateTime.DAY);
-        return (days + 4) % 7; // Jan 1, 1970 was Thursday
+        return (((days + 4) % 7) + 7) % 7; // Jan 1, 1970 was Thursday
     }
     
-    // Formatting
+    // Formatting (single-pass token replacement)
     func format(pattern) {
         if (pattern == null) pattern = "YYYY-MM-DD HH:mm:ss";
-        
-        let result = pattern;
-        
-        // Year
-        result = replace(result, "YYYY", to_string(this.year));
-        result = replace(result, "YY", substr(to_string(this.year), 2));
-        
-        // Month
-        result = replace(result, "MMMM", DateTime.MONTHS[this.month - 1]);
-        result = replace(result, "MMM", DateTime.MONTHS_SHORT[this.month - 1]);
-        result = replace(result, "MM", DateTime._pad(this.month));
-        result = replace(result, "M", to_string(this.month));
-        
-        // Day
-        result = replace(result, "DD", DateTime._pad(this.day));
-        result = replace(result, "D", to_string(this.day));
-        
-        // Weekday
+
         let dow = this.getDayOfWeek();
-        result = replace(result, "dddd", DateTime.DAYS[dow]);
-        result = replace(result, "ddd", DateTime.DAYS_SHORT[dow]);
-        
-        // Hour
-        result = replace(result, "HH", DateTime._pad(this.hour));
-        result = replace(result, "H", to_string(this.hour));
-        
-        // 12-hour format
         let hour12 = this.hour % 12;
         if (hour12 == 0) hour12 = 12;
-        result = replace(result, "hh", DateTime._pad(hour12));
-        result = replace(result, "h", to_string(hour12));
-        
-        // AM/PM
-        result = replace(result, "A", this.hour >= 12 ? "PM" : "AM");
-        result = replace(result, "a", this.hour >= 12 ? "pm" : "am");
-        
-        // Minute
-        result = replace(result, "mm", DateTime._pad(this.minute));
-        result = replace(result, "m", to_string(this.minute));
-        
-        // Second
-        result = replace(result, "ss", DateTime._pad(this.second));
-        result = replace(result, "s", to_string(this.second));
-        
+        let yearStr = to_string(this.year);
+        let yyStr = len(yearStr) >= 2 ? substr(yearStr, len(yearStr) - 2, 2) : DateTime._pad(this.year % 100);
+
+        let result = "";
+        let i = 0;
+        let n = len(pattern);
+        while (i < n) {
+            let r4 = i + 4 <= n ? substr(pattern, i, 4) : "";
+            let r3 = i + 3 <= n ? substr(pattern, i, 3) : "";
+            let r2 = i + 2 <= n ? substr(pattern, i, 2) : "";
+            let r1 = substr(pattern, i, 1);
+
+            if (r4 == "YYYY") { result = result + yearStr; i = i + 4; }
+            else if (r4 == "MMMM") { result = result + DateTime.MONTHS[this.month - 1]; i = i + 4; }
+            else if (r4 == "dddd") { result = result + DateTime.DAYS[dow]; i = i + 4; }
+            else if (r3 == "MMM") { result = result + DateTime.MONTHS_SHORT[this.month - 1]; i = i + 3; }
+            else if (r3 == "ddd") { result = result + DateTime.DAYS_SHORT[dow]; i = i + 3; }
+            else if (r2 == "YY") { result = result + yyStr; i = i + 2; }
+            else if (r2 == "MM") { result = result + DateTime._pad(this.month); i = i + 2; }
+            else if (r2 == "DD") { result = result + DateTime._pad(this.day); i = i + 2; }
+            else if (r2 == "HH") { result = result + DateTime._pad(this.hour); i = i + 2; }
+            else if (r2 == "hh") { result = result + DateTime._pad(hour12); i = i + 2; }
+            else if (r2 == "mm") { result = result + DateTime._pad(this.minute); i = i + 2; }
+            else if (r2 == "ss") { result = result + DateTime._pad(this.second); i = i + 2; }
+            else if (r1 == "M") { result = result + to_string(this.month); i = i + 1; }
+            else if (r1 == "D") { result = result + to_string(this.day); i = i + 1; }
+            else if (r1 == "H") { result = result + to_string(this.hour); i = i + 1; }
+            else if (r1 == "h") { result = result + to_string(hour12); i = i + 1; }
+            else if (r1 == "m") { result = result + to_string(this.minute); i = i + 1; }
+            else if (r1 == "s") { result = result + to_string(this.second); i = i + 1; }
+            else if (r1 == "A") { result = result + (this.hour >= 12 ? "PM" : "AM"); i = i + 1; }
+            else if (r1 == "a") { result = result + (this.hour >= 12 ? "pm" : "am"); i = i + 1; }
+            else { result = result + r1; i = i + 1; }
+        }
         return result;
     }
     
@@ -257,25 +247,25 @@ class DateTime {
 // Time utilities
 class Time {
     static func now() {
-        return time();
+        return time.now();
     }
     
     static func sleep(milliseconds) {
-        sleep(milliseconds);
+        time.sleep(milliseconds);
     }
     
     static func clock() {
-        return clock();
+        return time.clock();
     }
     
     static func measureTime(callback) {
-        let start = clock();
+        let start = time.clock();
         callback();
-        return clock() - start;
+        return time.clock() - start;
     }
     
     static func formatDuration(seconds) {
-        let s = floor(seconds);
+        let s = max(0, floor(seconds));
         let days = floor(s / DateTime.DAY);
         s = s % DateTime.DAY;
         let hours = floor(s / DateTime.HOUR);
