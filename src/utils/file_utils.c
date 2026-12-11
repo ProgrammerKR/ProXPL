@@ -8,6 +8,7 @@
 #include "../include/file_utils.h"
 
 char* readFile(const char* path) {
+    if (!path) return NULL;
     FILE* file = fopen(path, "rb");
     if (file == NULL) {
         fprintf(stderr, "Could not open file \"%s\".\n", path);
