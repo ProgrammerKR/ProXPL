@@ -6,10 +6,12 @@
 
 #include "../../include/object.h"
 #include "../../include/value.h"
+#include "../../include/gc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef _MSC_VER
 #include <intrin.h>
+#include <windows.h>
 #define atomic_size_t size_t
 #define atomic_int int
 #define _Atomic(X) X
@@ -17,15 +19,21 @@
 #define atomic_load(A) (*(A))
 #define atomic_load_explicit(A, M) (*(A))
 #define atomic_store_explicit(A, V, M) (*(A) = (V))
-#define atomic_thread_fence(M)
+#define atomic_thread_fence(M) MemoryBarrier()
 #define memory_order_relaxed 0
 #define memory_order_acquire 0
 #define memory_order_release 0
 #define memory_order_seq_cst 0
-// Mock compare_exchange for single thread (common in dev/CLI)
 static inline bool atomic_compare_exchange_strong_explicit(size_t volatile* a, size_t* e, size_t d, int m1, int m2) {
-    if (*a == *e) { *a = d; return true; }
-    *e = *a; return false;
+    (void)m1; (void)m2;
+#ifdef _WIN64
+    size_t prev = (size_t)_InterlockedCompareExchange64((volatile __int64*)a, (__int64)d, (__int64)*e);
+#else
+    size_t prev = (size_t)_InterlockedCompareExchange((volatile long*)a, (long)d, (long)*e);
+#endif
+    if (prev == *e) return true;
+    *e = prev;
+    return false;
 }
 #else
 #include <stdatomic.h>
@@ -62,6 +70,7 @@ int thread_id = 0; // Fallback for single thread
 #endif
 
 void scheduler_init(int worker_id) {
+    if (worker_id < 0 || worker_id >= MAX_WORKERS) worker_id = 0;
     thread_id = worker_id;
     atomic_init(&workers[worker_id].top, 0);
     atomic_init(&workers[worker_id].bottom, 0);
@@ -84,7 +93,9 @@ static void deque_push_bottom(WorkerDeque* deque, ObjTask* task) {
 }
 
 static ObjTask* deque_take_bottom(WorkerDeque* deque) {
-    size_t b = atomic_load_explicit(&deque->bottom, memory_order_relaxed) - 1;
+    size_t b_cur = atomic_load_explicit(&deque->bottom, memory_order_relaxed);
+    if (b_cur == 0) return NULL;
+    size_t b = b_cur - 1;
     atomic_store_explicit(&deque->bottom, b, memory_order_relaxed);
     atomic_thread_fence(memory_order_seq_cst);
     
@@ -135,9 +146,28 @@ static ObjTask* deque_steal(WorkerDeque* deque) {
 
 static ObjTask* currentTask = NULL;
 
+void markSchedulerRoots(void) {
+    if (currentTask != NULL) {
+        markObject((Obj*)currentTask);
+    }
+    int count = atomic_load(&worker_count);
+    if (count > MAX_WORKERS) count = MAX_WORKERS;
+    for (int i = 0; i < count; i++) {
+        size_t t = atomic_load_explicit(&workers[i].top, memory_order_acquire);
+        size_t b = atomic_load_explicit(&workers[i].bottom, memory_order_acquire);
+        for (size_t idx = t; idx < b; idx++) {
+            ObjTask* task = atomic_load_explicit(&workers[i].buffer[idx % DEQUE_CAPACITY], memory_order_relaxed);
+            if (task != NULL) {
+                markObject((Obj*)task);
+            }
+        }
+    }
+}
+
 void scheduler_enqueue(ObjTask* task) {
-    if (task->completed) return;
-    deque_push_bottom(&workers[thread_id], task);
+    if (task == NULL || task->completed) return;
+    int wid = (thread_id >= 0 && thread_id < MAX_WORKERS) ? thread_id : 0;
+    deque_push_bottom(&workers[wid], task);
 }
 
 // Try to find a task: Local -> Global/Steal
@@ -221,11 +251,8 @@ Value prox_rt_run_and_wait(Value taskVal) {
             }
             currentTask = NULL;
         } else {
-            // No work but task not done?
-            // Deadlock or waiting on external IO
-            // In stub, just break to avoid hang if logic is wrong
-            // printf("DEADLOCK?\n"); 
-            // break;
+            fprintf(stderr, "Runtime Error: Scheduler deadlock or uncompleted suspended task.\n");
+            break;
         }
     }
     return task->result;
@@ -236,29 +263,47 @@ Value prox_rt_run_and_wait(Value taskVal) {
 // ----------------------------------------------------------------------------
 
 void channel_send(ObjChannel* channel, Value value) {
+    if (!channel) return;
     if (channel->isClosed) {
         fprintf(stderr, "Runtime Panic: Send on closed channel.\n");
         exit(1);
     }
     
-    if (channel->capacity > 0) {
-        // Basic busy-wait if full (for stub purposes)
-        while (channel->count == channel->capacity) {
-            if (currentTask) scheduler_enqueue(currentTask);
-            return; // Yield back, caller must retry
-        }
-        
-        channel->buffer[channel->tail] = value;
-        channel->tail = (channel->tail + 1) % channel->capacity;
-        channel->count++;
-        
-        // Wake receiver
+    if (channel->capacity <= 0) {
+        // Unbuffered channel: cannot store without buffered slot; park sender and wake receiver if waiting
         if (channel->waitingReceivers) {
             ObjTask* t = channel->waitingReceivers;
             channel->waitingReceivers = t->next;
             t->next = NULL;
+            t->result = value;
             scheduler_enqueue(t);
+            return;
         }
+        if (currentTask) {
+            currentTask->next = channel->waitingSenders;
+            channel->waitingSenders = currentTask;
+        }
+        return;
+    }
+
+    if (channel->count == channel->capacity) {
+        if (currentTask) {
+            currentTask->next = channel->waitingSenders;
+            channel->waitingSenders = currentTask;
+        }
+        return; // Yield back, caller must retry
+    }
+    
+    channel->buffer[channel->tail] = value;
+    channel->tail = (channel->tail + 1) % channel->capacity;
+    channel->count++;
+    
+    // Wake receiver
+    if (channel->waitingReceivers) {
+        ObjTask* t = channel->waitingReceivers;
+        channel->waitingReceivers = t->next;
+        t->next = NULL;
+        scheduler_enqueue(t);
     }
 }
 
@@ -312,7 +357,12 @@ void channel_close(ObjChannel* channel) {
 // ----------------------------------------------------------------------------
 
 void actor_send(ObjActor* actor, Value payload) {
+    if (!actor) return;
     ObjMessage* msg = (ObjMessage*)malloc(sizeof(ObjMessage));
+    if (!msg) {
+        fprintf(stderr, "Fatal: Out of memory allocating actor message.\n");
+        exit(1);
+    }
     msg->payload = payload;
     msg->sender = currentTask ? OBJ_VAL(currentTask) : NULL_VAL;
     msg->next = NULL;
