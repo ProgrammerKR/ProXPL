@@ -1,10 +1,9 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
-#include <vector>
+#include <memory>
 
-// Simple bounded MPMC ring buffer for pointer-sized job handles.
-// This is an illustrative sketch, not a production-quality queue.
+// Bounded MPMC lock-free ring buffer using per-slot sequence numbers.
 class ASRLockFreeQueue {
 public:
     explicit ASRLockFreeQueue(size_t capacity);
@@ -17,9 +16,13 @@ public:
     void* pop();
 
 private:
+    struct Slot {
+        std::atomic<uint64_t> seq;
+        void* data;
+    };
+
     const size_t cap;
-    std::vector<void*> buffer;
-    std::atomic<uint64_t> head; // consumer index
-    std::atomic<uint64_t> tail; // producer index
-    // tail and head carry sequence counters; index = seq % cap
+    std::unique_ptr<Slot[]> slots;
+    std::atomic<uint64_t> head; // consumer sequence
+    std::atomic<uint64_t> tail; // producer sequence
 };
