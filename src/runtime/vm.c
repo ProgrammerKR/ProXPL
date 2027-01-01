@@ -833,6 +833,25 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
               stackTop -= 2;
               PUSH(OBJ_VAL(subTensor));
           }
+      } else if (IS_STRING(targetVal)) {
+          int index = 0;
+          if (!IS_NUMBER(indexVal) || !doubleToIntChecked(AS_NUMBER(indexVal), &index)) {
+              STORE_FRAME();
+              runtimeError(pvm, "String index must be a finite integer number.");
+              return INTERPRET_RUNTIME_ERROR;
+          }
+          ObjString* str = AS_STRING(targetVal);
+          if (index < 0 || index >= str->length) {
+              STORE_FRAME();
+              runtimeError(pvm, "String index out of bounds.");
+              return INTERPRET_RUNTIME_ERROR;
+          }
+          char c = str->chars[index];
+          STORE_FRAME();
+          Value ch = OBJ_VAL(copyString(&c, 1));
+          LOAD_FRAME();
+          stackTop -= 2;
+          PUSH(ch);
       } else if (IS_INSTANCE(targetVal)) {
           STORE_FRAME();
           if (checkInstanceOperator(pvm, targetVal, "operator[]")) {
