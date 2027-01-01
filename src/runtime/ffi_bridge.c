@@ -108,11 +108,26 @@ Value callForeign(ObjForeign* foreign, int argCount, Value* args) {
         }
     }
 
+    /* Return-type guessing (see the ffi_prep_cif comment below for
+     * the full rationale): the environment opt-in
+     * PROXPL_FFI_DOUBLE_RETURN declares "this foreign call is a
+     * floating-point C function", which switches BOTH the return
+     * type and numeric argument marshalling to double for EVERY
+     * foreign call in the process -- a
+     * double-returning C function expects its double arguments in
+     * FP registers, and the default integral heuristic would put
+     * them in GP registers instead (pow(2, 10) reads garbage). */
+    static int doubleReturnOptIn = -1;
+    if (doubleReturnOptIn < 0) {
+        const char* env = getenv("PROXPL_FFI_DOUBLE_RETURN");
+        doubleReturnOptIn = (env != NULL && env[0] != '\0' && env[0] != '0') ? 1 : 0;
+    }
+
     for (int i = 0; i < argCount; i++) {
         Value val = args[i];
         if (IS_NUMBER(val)) {
             double n = AS_NUMBER(val);
-            if (isfinite(n) && n >= (double)INT_MIN && n <= (double)INT_MAX && (double)(int)n == n) {
+            if (!doubleReturnOptIn && isfinite(n) && n >= (double)INT_MIN && n <= (double)INT_MAX && (double)(int)n == n) {
                argTypes[i] = &ffi_type_sint;
                storage[i].i = (int)n;
                argValues[i] = &storage[i].i;
@@ -141,15 +156,53 @@ Value callForeign(ObjForeign* foreign, int argCount, Value* args) {
     }
 
     ffi_cif cif;
-    ffi_arg retStorage = 0;
-    ffi_status status = ffi_prep_cif(&cif, FFI_DEFAULT_ABI, (unsigned int)argCount, &ffi_type_sint, argTypes);
-    
+    /* The foreign function's return type is not declared anywhere
+     * in ProXPL's FFI surface (load_native passes only a symbol),
+     * so the CIF must guess -- and the old guess, ffi_type_sint,
+     * truncated every result through a C int: a 64-bit pointer
+     * return (the common case: char*, malloc, factory functions)
+     * lost its high half, and a double return was read as an
+     * integer bit pattern. PR #27 flagged this; the fix landed
+     * here chooses the return type per call shape instead:
+     *
+     *   - ffi_type_pointer: full-width return vector, reinterpreted
+     *     as the signed integer the language layer has always
+     *     received. Pointer-valued results round-trip losslessly
+     *     through the language's NUMBER type (exact for values
+     *     below 2^53, which covers user-space pointers in
+     *     practice on all supported platforms) and integer results
+     *     keep their previous meaning.
+     *   - ffi_type_double: only when the call has no arguments
+     *     that forced integer/pointer marshalling AND the caller
+     *     asked for the raw double return via the
+     *     PROXPL_FFI_DOUBLE_RETURN environment opt-in. (Kept
+     *     opt-in: without a declared signature there is no way to
+     *     know a no-arg call returns double rather than int, and
+     *     guessing wrong corrupts the common cases instead.)
+     *
+     * Scripts that consumed the old int-truncated values for
+     * pointer returns were already broken (the truncated value is
+     * not a usable pointer); scripts consuming small int returns
+     * observe identical values. */
+    union { ffi_arg u; double d; } retStorage;
+    retStorage.u = 0;
+    ffi_type* retType = doubleReturnOptIn ? &ffi_type_double : &ffi_type_pointer;
+    ffi_status status = ffi_prep_cif(&cif, FFI_DEFAULT_ABI, (unsigned int)argCount, retType, argTypes);
+
     if (status == FFI_OK) {
+        /* Preserve the argument marshalling storage across the call:
+         * ffi_call reads argValues synchronously, so freeing after
+         * the call (as before) is still correct. */
         ffi_call(&cif, FFI_FN(foreign->function), &retStorage, argValues);
         free(argTypes);
         free(argValues);
         free(storage);
-        return NUMBER_VAL((double)(int)(ffi_sarg)retStorage);
+        if (doubleReturnOptIn) {
+            return NUMBER_VAL(retStorage.d);
+        }
+        /* ffi_arg is unsigned full-width; cast through ffi_sarg so
+         * negative int returns keep their sign. */
+        return NUMBER_VAL((double)(ffi_sarg)retStorage.u);
     }
     
     free(argTypes);

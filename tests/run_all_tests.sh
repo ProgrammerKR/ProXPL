@@ -140,8 +140,14 @@ run_prox_test() {
         return 0
     fi
 
-    if [[ "${test_name}" == "ffi_test.prox" ]] && [[ "${OSTYPE:-}" != "msys"* && "${OSTYPE:-}" != "win32"* && "${OSTYPE:-}" != "cygwin"* ]]; then
-        echo -e "  [${YELLOW}SKIP${NC}] ${category_name}/${test_name} (Windows-only FFI test)"
+    # ffi_test.prox is platform-branched (msvcrt / libc) and its
+    # extern declarations resolve at runtime via dlopen. It runs
+    # whenever the binary was built with libffi (CMake always when
+    # found; Makefile auto-detects ffi.h). Stub builds contain the
+    # "FFI not enabled in this build" diagnostic string; real builds
+    # do not (that printf lives in the #ifndef USE_LIBFFI branch).
+    if [[ "${test_name}" == "ffi_test.prox" ]] && grep -a -q "FFI not enabled in this build" "${PROXPL_BIN}" 2>/dev/null; then
+        echo -e "  [${YELLOW}SKIP${NC}] ${category_name}/${test_name} (FFI disabled: built without libffi)"
         SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
         return 0
     fi
