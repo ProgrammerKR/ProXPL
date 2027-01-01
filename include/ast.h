@@ -135,7 +135,13 @@ struct SwitchCaseList {
 // --- Expression Data Structures ---
 typedef struct { Expr *left; char *operator; Expr *right; } BinaryExpr;
 typedef struct { char *operator; Expr *right; } UnaryExpr;
-typedef struct { Value value; } LiteralExpr;
+typedef struct {
+  Value value;
+  // True when a numeric literal was written with a decimal point
+  // or exponent (0.0, 1e3): the type checker types it FLOAT even
+  // when its value is whole. Plain integer spellings stay INT.
+  bool isFloatLiteral;
+} LiteralExpr;
 typedef struct { Expr *expression; } GroupingExpr;
 typedef struct { char *name; } VariableExpr;
 typedef struct { char *name; Expr *value; } AssignExpr;

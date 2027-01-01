@@ -383,9 +383,19 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
             Value v = expr->as.literal.value;
             if (IS_BOOL(v)) result = createType(TYPE_BOOL);
             else if (IS_NUMBER(v)) {
-                // In this VM, numbers are doubles, but let's pretend we have Ints if whole number?
-                // For now, always FLOAT to match VM.
-                result = createType(TYPE_FLOAT);
+                // The VM has a single number type (double), but the
+                // checker keeps INT/FLOAT apart so annotations and
+                // inferred variable types mean something: a literal
+                // with a whole value (and no fraction) is INT, any
+                // other numeric literal is FLOAT. Arithmetic promotion
+                // (INT op INT = INT, mixed = FLOAT) lives in
+                // checkBinary; INT widens to FLOAT where a FLOAT is
+                // expected, never the reverse.
+                double d = AS_NUMBER(v);
+                bool whole = (d >= -9007199254740991.0 && d <= 9007199254740991.0 &&
+                              d == (double)(long long)d &&
+                              !expr->as.literal.isFloatLiteral);
+                result = createType(whole ? TYPE_INT : TYPE_FLOAT);
             }
             else if (IS_NIL(v)) result = createType(TYPE_VOID);
             else if (IS_OBJ(v)) {
@@ -927,13 +937,15 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             // executed unchecked.)
             //
             // Numeric leniency: INT and FLOAT are interchangeable here.
-            // The runtime has a single number type (double) and this
-            // checker types every numeric literal FLOAT ("always FLOAT
-            // to match VM" in EXPR_LITERAL), so strict matching would
-            // reject `func f() : int { return 1; }`. Tightening literal
-            // typing (integral literals as INT) is a separate,
-            // corpus-wide decision; until then, returns check kinds
-            // structurally but treat the numeric kinds as one type.
+            // Literals are now typed by spelling and wholeness
+            // (EXPR_LITERAL: 1 -> INT, 1.0/1.5 -> FLOAT), but the
+            // runtime still has a single number type (double) and
+            // several builtins report FLOAT returns (len, clock), so
+            // strict matching would reject perfectly good programs
+            // like `func f() : int { return len(x); }`. Returns
+            // therefore check kinds structurally while treating the
+            // numeric kinds as one type; assignment/call sites keep
+            // the stricter INT-widens-to-FLOAT-only rule.
             if (checker->currentReturnType != NULL &&
                 retType.kind != TYPE_UNKNOWN) {
                 TypeInfo expected = *checker->currentReturnType;

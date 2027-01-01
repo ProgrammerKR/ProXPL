@@ -1960,8 +1960,17 @@ static Expr *primary(Parser *p) {
     Token token = previous(p);
     char *numStr = tokenToString(token);
     double value = strtod(numStr, NULL);
+    // Record float spelling (0.0, 1e3) so the type checker can
+    // keep it FLOAT; the double value alone cannot distinguish
+    // 0 from 0.0. Hex spellings (if any) are integers.
+    bool isFloat = false;
+    if (!(numStr[0] == '0' && (numStr[1] == 'x' || numStr[1] == 'X'))) {
+      isFloat = strpbrk(numStr, ".eE") != NULL;
+    }
     free(numStr);
-    return createLiteralExpr(NUMBER_VAL(value), token.line, 0);
+    Expr *lit = createLiteralExpr(NUMBER_VAL(value), token.line, 0);
+    lit->as.literal.isFloatLiteral = isFloat;
+    return lit;
   }
 
   if (match(p, 1, TOKEN_STRING)) {
