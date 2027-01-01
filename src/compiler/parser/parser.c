@@ -383,6 +383,10 @@ StmtList *parse(Parser *parser) {
     int prevCurrent = parser->current;
     Stmt *decl = declaration(parser);
     if (parser->panicMode) {
+      // Error recovery: drop the partial declaration, but free it
+      // first — discarding it unfreed leaked ~130-230 bytes per
+      // malformed file (backlog #3).
+      freeStmt(decl);
       synchronize(parser);
     } else if (decl) {
       appendStmt(statements, decl);
@@ -875,8 +879,12 @@ static Stmt *classDecl(Parser *p) {
     
     match(p, 1, TOKEN_FUNC); // optional func keyword
     Stmt *method = funcDecl(p, "method", isAsync, access, isStatic, isAbstract, contextCondition);
-    if (method) appendStmt(methods, method);
+    // Append only on success: in panic mode the node is freed
+    // below, and appending first would double-free it when the
+    // methods list is freed (ownership: appended == owned by list).
+    if (method && !p->panicMode) appendStmt(methods, method);
     if (p->panicMode) {
+      freeStmt(method);
       p->panicMode = false;
       while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p) &&
              !check(p, TOKEN_FUNC) && !check(p, TOKEN_STATIC) &&
@@ -916,8 +924,8 @@ static Stmt *interfaceDecl(Parser *p) {
         
         // Pass isAbstract = true to allow semicolon body
         Stmt *method = funcDecl(p, "method", isAsync, ACCESS_PUBLIC, false, true, NULL);
-        if (method) appendStmt(methods, method);
-        if (p->panicMode) synchronize(p);
+        if (method && !p->panicMode) appendStmt(methods, method);
+        if (p->panicMode) { freeStmt(method); synchronize(p); }
         if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) advance(p);
     }
     
@@ -950,8 +958,8 @@ static Stmt *traitDecl(Parser *p) {
         // if (isAbstract && match(TOKEN_SEMICOLON)) { ... } else { consume(TOKEN_LEFT_BRACE); body = block(); }
         // So passing `true` for isAbstract perfectly allows BOTH abstract and concrete methods!
         Stmt *method = funcDecl(p, "method", isAsync, ACCESS_PUBLIC, false, true, NULL);
-        if (method) appendStmt(methods, method);
-        if (p->panicMode) synchronize(p);
+        if (method && !p->panicMode) appendStmt(methods, method);
+        if (p->panicMode) { freeStmt(method); synchronize(p); }
         if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) advance(p);
     }
     
@@ -1501,6 +1509,7 @@ static StmtList *block(Parser *p) {
     int prevCurrent = p->current;
     Stmt *decl = declaration(p);
     if (p->panicMode) {
+      freeStmt(decl);
       synchronize(p);
     } else if (decl) {
       appendStmt(statements, decl);
