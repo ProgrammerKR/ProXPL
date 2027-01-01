@@ -741,6 +741,47 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
             break;
         }
 
+        case EXPR_SAFE_GET: {
+            TypeInfo objType = checkExpr(checker, expr->as.safe_get.object);
+            result.isTainted = result.isTainted || objType.isTainted;
+            freeTypeInfoMembers(objType);
+            break;
+        }
+
+        case EXPR_SAFE_INDEX: {
+            TypeInfo targetType = checkExpr(checker, expr->as.safe_index.target);
+            result.isTainted = result.isTainted || targetType.isTainted;
+            freeTypeInfoMembers(targetType);
+            TypeInfo indexType = checkExpr(checker, expr->as.safe_index.index);
+            result.isTainted = result.isTainted || indexType.isTainted;
+            freeTypeInfoMembers(indexType);
+            break;
+        }
+
+        case EXPR_SAFE_INVOKE: {
+            TypeInfo objType = checkExpr(checker, expr->as.safe_invoke.object);
+            result.isTainted = result.isTainted || objType.isTainted;
+            freeTypeInfoMembers(objType);
+            if (expr->as.safe_invoke.arguments) {
+                for (int i = 0; i < expr->as.safe_invoke.arguments->count; i++) {
+                    TypeInfo argType = checkExpr(checker, expr->as.safe_invoke.arguments->items[i]);
+                    result.isTainted = result.isTainted || argType.isTainted;
+                    freeTypeInfoMembers(argType);
+                }
+            }
+            break;
+        }
+
+        case EXPR_COALESCE: {
+            TypeInfo leftType = checkExpr(checker, expr->as.coalesce.left);
+            result.isTainted = result.isTainted || leftType.isTainted;
+            freeTypeInfoMembers(leftType);
+            TypeInfo rightType = checkExpr(checker, expr->as.coalesce.right);
+            result.isTainted = result.isTainted || rightType.isTainted;
+            freeTypeInfoMembers(rightType);
+            break;
+        }
+
         default:
             // Relaxed for others
             break;

@@ -502,6 +502,12 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_POP_JUMP_IF_FALSE:
                 offset = jump_instruction("OP_POP_JUMP_IF_FALSE", 1, chunk, offset);
                 break;
+            case OP_JUMP_IF_NIL:
+                offset = jump_instruction("OP_JUMP_IF_NIL", 1, chunk, offset);
+                break;
+            case OP_JUMP_IF_NOT_NIL:
+                offset = jump_instruction("OP_JUMP_IF_NOT_NIL", 1, chunk, offset);
+                break;
             case OP_CALL_SELF:
                 offset = byte_instruction("OP_CALL_SELF", chunk, offset);
                 break;

@@ -286,6 +286,35 @@ Expr *createListExpr(ExprList *elements, int line, int column) {
   return expr;
 }
 
+Expr *createSafeGetExpr(Expr *object, const char *name, int line, int column) {
+  Expr *expr = allocExpr(EXPR_SAFE_GET, line, column);
+  expr->as.safe_get.object = object;
+  expr->as.safe_get.name = name ? strdup(name) : NULL;
+  return expr;
+}
+
+Expr *createSafeIndexExpr(Expr *target, Expr *index, int line, int column) {
+  Expr *expr = allocExpr(EXPR_SAFE_INDEX, line, column);
+  expr->as.safe_index.target = target;
+  expr->as.safe_index.index = index;
+  return expr;
+}
+
+Expr *createSafeInvokeExpr(Expr *object, const char *name, ExprList *arguments, int line, int column) {
+  Expr *expr = allocExpr(EXPR_SAFE_INVOKE, line, column);
+  expr->as.safe_invoke.object = object;
+  expr->as.safe_invoke.name = name ? strdup(name) : NULL;
+  expr->as.safe_invoke.arguments = arguments;
+  return expr;
+}
+
+Expr *createCoalesceExpr(Expr *left, Expr *right, int line, int column) {
+  Expr *expr = allocExpr(EXPR_COALESCE, line, column);
+  expr->as.coalesce.left = left;
+  expr->as.coalesce.right = right;
+  return expr;
+}
+
 Expr *createDictionaryExpr(DictPairList *pairs, int line, int column) {
   Expr *expr = allocExpr(EXPR_DICTIONARY, line, column);
   expr->as.dictionary.pairs = pairs;
@@ -763,6 +792,23 @@ void freeExpr(Expr *expr) {
     break;
   case EXPR_LIST:
     freeExprList(expr->as.list.elements);
+    break;
+  case EXPR_SAFE_GET:
+    freeExpr(expr->as.safe_get.object);
+    free(expr->as.safe_get.name);
+    break;
+  case EXPR_SAFE_INDEX:
+    freeExpr(expr->as.safe_index.target);
+    freeExpr(expr->as.safe_index.index);
+    break;
+  case EXPR_SAFE_INVOKE:
+    freeExpr(expr->as.safe_invoke.object);
+    free(expr->as.safe_invoke.name);
+    freeExprList(expr->as.safe_invoke.arguments);
+    break;
+  case EXPR_COALESCE:
+    freeExpr(expr->as.coalesce.left);
+    freeExpr(expr->as.coalesce.right);
     break;
   case EXPR_DICTIONARY:
     freeDictPairList(expr->as.dictionary.pairs);

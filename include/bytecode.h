@@ -131,6 +131,10 @@ typedef enum {
   // or an arbitrary payload value for generic receives.
   OP_ACTOR_SEND,
   OP_ACTOR_REQUEST,
+  // Conditional nil jumps (pop the tested value, like
+  // OP_POP_JUMP_IF_FALSE). Back ?. safe navigation and ?? coalesce.
+  OP_JUMP_IF_NIL,
+  OP_JUMP_IF_NOT_NIL,
   OP_HALT = 0xFF
 } OpCode;
 

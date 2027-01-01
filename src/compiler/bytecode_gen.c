@@ -640,6 +640,96 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
              emitByte(gen, (uint8_t)count, expr->line); // Arg: number of elements
              break;
         }
+        case EXPR_SAFE_GET: {
+            genExpr(gen, expr->as.safe_get.object);
+            writeChunk(gen->chunk, OP_DUP, expr->line);
+            writeChunk(gen->chunk, OP_JUMP_IF_NIL, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int nilJump = gen->chunk->count - 2;
+            Value nameVal = OBJ_VAL(copyString(expr->as.safe_get.name, strlen(expr->as.safe_get.name)));
+            emitConstOp(gen, OP_GET_PROPERTY, OP_GET_PROPERTY_LONG, nameVal, expr->line);
+            writeChunk(gen->chunk, OP_JUMP, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int endJump = gen->chunk->count - 2;
+            int patchNil = gen->chunk->count - nilJump - 2;
+            gen->chunk->code[nilJump] = (patchNil >> 8) & 0xff;
+            gen->chunk->code[nilJump + 1] = patchNil & 0xff;
+            writeChunk(gen->chunk, OP_POP, expr->line);
+            writeChunk(gen->chunk, OP_NIL, expr->line);
+            int patchEnd = gen->chunk->count - endJump - 2;
+            gen->chunk->code[endJump] = (patchEnd >> 8) & 0xff;
+            gen->chunk->code[endJump + 1] = patchEnd & 0xff;
+            break;
+        }
+        case EXPR_SAFE_INDEX: {
+            genExpr(gen, expr->as.safe_index.target);
+            writeChunk(gen->chunk, OP_DUP, expr->line);
+            writeChunk(gen->chunk, OP_JUMP_IF_NIL, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int nilJump = gen->chunk->count - 2;
+            genExpr(gen, expr->as.safe_index.index);
+            writeChunk(gen->chunk, OP_GET_INDEX, expr->line);
+            writeChunk(gen->chunk, OP_JUMP, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int endJump = gen->chunk->count - 2;
+            int patchNil = gen->chunk->count - nilJump - 2;
+            gen->chunk->code[nilJump] = (patchNil >> 8) & 0xff;
+            gen->chunk->code[nilJump + 1] = patchNil & 0xff;
+            writeChunk(gen->chunk, OP_POP, expr->line);
+            writeChunk(gen->chunk, OP_NIL, expr->line);
+            int patchEnd = gen->chunk->count - endJump - 2;
+            gen->chunk->code[endJump] = (patchEnd >> 8) & 0xff;
+            gen->chunk->code[endJump + 1] = patchEnd & 0xff;
+            break;
+        }
+        case EXPR_SAFE_INVOKE: {
+            genExpr(gen, expr->as.safe_invoke.object);
+            writeChunk(gen->chunk, OP_DUP, expr->line);
+            writeChunk(gen->chunk, OP_JUMP_IF_NIL, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int nilJump = gen->chunk->count - 2;
+            Value nameVal = OBJ_VAL(copyString(expr->as.safe_invoke.name, strlen(expr->as.safe_invoke.name)));
+            emitConstOp(gen, OP_GET_PROPERTY, OP_GET_PROPERTY_LONG, nameVal, expr->line);
+            int argCount = 0;
+            if (expr->as.safe_invoke.arguments) {
+                argCount = expr->as.safe_invoke.arguments->count;
+                if (argCount > 255) {
+                    fprintf(stderr, "Error at line %d: Can't have more than 255 arguments.\n", expr->line);
+                    gen->hadError = true;
+                    break;
+                }
+                for (int i = 0; i < argCount; i++) {
+                    genExpr(gen, expr->as.safe_invoke.arguments->items[i]);
+                }
+            }
+            writeChunk(gen->chunk, OP_CALL, expr->line);
+            writeChunk(gen->chunk, (uint8_t)argCount, expr->line);
+            writeChunk(gen->chunk, OP_JUMP, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int endJump = gen->chunk->count - 2;
+            int patchNil = gen->chunk->count - nilJump - 2;
+            gen->chunk->code[nilJump] = (patchNil >> 8) & 0xff;
+            gen->chunk->code[nilJump + 1] = patchNil & 0xff;
+            writeChunk(gen->chunk, OP_POP, expr->line);
+            writeChunk(gen->chunk, OP_NIL, expr->line);
+            int patchEnd = gen->chunk->count - endJump - 2;
+            gen->chunk->code[endJump] = (patchEnd >> 8) & 0xff;
+            gen->chunk->code[endJump + 1] = patchEnd & 0xff;
+            break;
+        }
+        case EXPR_COALESCE: {
+            genExpr(gen, expr->as.coalesce.left);
+            writeChunk(gen->chunk, OP_DUP, expr->line);
+            writeChunk(gen->chunk, OP_JUMP_IF_NOT_NIL, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int endJump = gen->chunk->count - 2;
+            writeChunk(gen->chunk, OP_POP, expr->line);
+            genExpr(gen, expr->as.coalesce.right);
+            int patchEnd = gen->chunk->count - endJump - 2;
+            gen->chunk->code[endJump] = (patchEnd >> 8) & 0xff;
+            gen->chunk->code[endJump + 1] = patchEnd & 0xff;
+            break;
+        }
         case EXPR_DICTIONARY: {
              int count = 0;
              if (expr->as.dictionary.pairs) {

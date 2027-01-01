@@ -70,6 +70,7 @@ static Expr *expression(Parser *p);
 static Expr *assignment(Parser *p);
 static Expr *actorMessaging(Parser *p);
 static Expr *ternary(Parser *p);
+static Expr *coalesce(Parser *p);
 static Expr *orExpr(Parser *p);
 static Expr *andExpr(Parser *p);
 static Expr *bitwiseOr(Parser *p);
@@ -1957,7 +1958,7 @@ static Expr *actorMessaging(Parser *p) {
 }
 
 static Expr *ternary(Parser *p) {
-  Expr *expr = orExpr(p);
+  Expr *expr = coalesce(p);
 
   if (match(p, 1, TOKEN_QUESTION)) {
     Expr *thenBranch = expression(p);
@@ -1966,6 +1967,19 @@ static Expr *ternary(Parser *p) {
     }
     Expr *elseBranch = ternary(p);
     return createTernaryExpr(expr, thenBranch, elseBranch, expr->line, expr->column);
+  }
+
+  return expr;
+}
+
+static Expr *coalesce(Parser *p) {
+  Expr *expr = orExpr(p);
+
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 1, TOKEN_QUESTION_QUESTION)) {
+    Token op = previous(p);
+    Expr *right = orExpr(p);
+    expr = createCoalesceExpr(expr, right, op.line, 0);
   }
 
   return expr;
@@ -2190,6 +2204,31 @@ static Expr *call(Parser *p) {
       Expr *index = expression(p);
       consume(p, TOKEN_RIGHT_BRACKET, "Expect ']'.");
       expr = createIndexExpr(expr, index, previous(p).line, 0);
+    } else if (match(p, 1, TOKEN_QUESTION_DOT)) {
+      int line = previous(p).line;
+      if (match(p, 1, TOKEN_LEFT_BRACKET)) {
+        Expr *index = expression(p);
+        consume(p, TOKEN_RIGHT_BRACKET, "Expect ']' after ?. index.");
+        expr = createSafeIndexExpr(expr, index, line, 0);
+      } else if (check(p, TOKEN_IDENTIFIER) || isIdentLikeKeyword(peek(p).type) || isUiSoftIdent(p, peek(p).type)) {
+        Token name = advance(p);
+        char *nameStr = tokenToString(name);
+        if (match(p, 1, TOKEN_LEFT_PAREN)) {
+          ExprList *arguments = createExprList();
+          if (!check(p, TOKEN_RIGHT_PAREN)) {
+            do {
+              appendExpr(arguments, expression(p));
+            } while (match(p, 1, TOKEN_COMMA));
+          }
+          consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after ?. arguments.");
+          expr = createSafeInvokeExpr(expr, nameStr, arguments, line, 0);
+        } else {
+          expr = createSafeGetExpr(expr, nameStr, line, 0);
+        }
+        free(nameStr);
+      } else {
+        parserError(p, "Expect property name, '[', or method call after '?.'.");
+      }
     } else if (check(p, TOKEN_QUESTION)) {
       Token next = peekNext(p);
       bool isUnwrap = false;

@@ -654,6 +654,8 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       [OP_GREATER_EQUAL] = &&DO_OP_GREATER_EQUAL,
       [OP_NOT_EQUAL] = &&DO_OP_NOT_EQUAL,
       [OP_POP_JUMP_IF_FALSE] = &&DO_OP_POP_JUMP_IF_FALSE,
+      [OP_JUMP_IF_NIL] = &&DO_OP_JUMP_IF_NIL,
+      [OP_JUMP_IF_NOT_NIL] = &&DO_OP_JUMP_IF_NOT_NIL,
       [OP_CALL_SELF] = &&DO_OP_CALL_SELF,
       [OP_INC_LOCAL] = &&DO_OP_INC_LOCAL,
       [OP_DEC_LOCAL] = &&DO_OP_DEC_LOCAL,
@@ -1678,6 +1680,20 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       uint16_t offset = READ_SHORT();
       Value cond = *(--stackTop);
       if (isFalsey(cond)) ip += offset;
+      DISPATCH();
+  }
+
+  CASE_OP(OP_JUMP_IF_NIL) {
+      uint16_t offset = READ_SHORT();
+      Value value = *(--stackTop);
+      if (IS_NIL(value)) ip += offset;
+      DISPATCH();
+  }
+
+  CASE_OP(OP_JUMP_IF_NOT_NIL) {
+      uint16_t offset = READ_SHORT();
+      Value value = *(--stackTop);
+      if (!IS_NIL(value)) ip += offset;
       DISPATCH();
   }
   

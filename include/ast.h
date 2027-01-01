@@ -51,7 +51,11 @@ typedef enum {
 
   EXPR_COMPTIME,
   EXPR_ACTOR_SEND,
-  EXPR_ACTOR_REQUEST
+  EXPR_ACTOR_REQUEST,
+  EXPR_SAFE_GET,
+  EXPR_SAFE_INDEX,
+  EXPR_SAFE_INVOKE,
+  EXPR_COALESCE
 } ExprType;
 
 typedef enum {
@@ -166,6 +170,10 @@ typedef struct { ExprList *parts; } TemplateLiteralExpr;
 typedef struct { StmtList *body; } ComptimeExpr;
 typedef struct { Expr *receiver; Expr *message; } ActorSendExpr;
 typedef struct { Expr *receiver; Expr *message; } ActorRequestExpr;
+typedef struct { Expr *object; char *name; } SafeGetExpr;
+typedef struct { Expr *target; Expr *index; } SafeIndexExpr;
+typedef struct { Expr *object; char *name; ExprList *arguments; } SafeInvokeExpr;
+typedef struct { Expr *left; Expr *right; } CoalesceExpr;
 
 struct Expr {
   ExprType type;
@@ -189,6 +197,10 @@ struct Expr {
     ComptimeExpr comptime_expr;
     ActorSendExpr actor_send;
     ActorRequestExpr actor_request;
+    SafeGetExpr safe_get;
+    SafeIndexExpr safe_index;
+    SafeInvokeExpr safe_invoke;
+    CoalesceExpr coalesce;
   } as;
 };
 
@@ -298,6 +310,10 @@ Expr *createSetExpr(Expr *object, const char *name, Expr *value, int line, int c
 Expr *createIndexExpr(Expr *target, Expr *index, int line, int column);
 Expr *createSetIndexExpr(Expr *target, Expr *index, Expr *value, int line, int column);
 Expr *createListExpr(ExprList *elements, int line, int column);
+Expr *createSafeGetExpr(Expr *object, const char *name, int line, int column);
+Expr *createSafeIndexExpr(Expr *target, Expr *index, int line, int column);
+Expr *createSafeInvokeExpr(Expr *object, const char *name, ExprList *arguments, int line, int column);
+Expr *createCoalesceExpr(Expr *left, Expr *right, int line, int column);
 Expr *createDictionaryExpr(DictPairList *pairs, int line, int column);
 Expr *createTernaryExpr(Expr *cond, Expr *true_br, Expr *false_br, int line, int column);
 Expr *createLambdaExpr(StringList *params, StmtList *body, int line, int column);
