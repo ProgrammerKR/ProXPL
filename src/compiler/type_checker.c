@@ -625,6 +625,16 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
             break;
     }
     
+    // Stash result for later readers (bytecode_gen inspects
+    // inferredType), freeing any previous stash first: the same AST
+    // is checked twice (runFile gates, then interpretAST gates
+    // again), and overwriting without freeing leaked the previous
+    // stash on every node whose type owned allocations (calling
+    // clock()/len() or any annotated function cost one 48-byte
+    // TypeInfo node per pass). AST teardown frees the final stash
+    // (ast.c freeExpr -> freeTypeInfoFields); callers free the
+    // returned duplicate as before.
+    freeTypeInfoMembers(expr->inferredType);
     expr->inferredType = result;
     return duplicateType(expr->inferredType);
 }
