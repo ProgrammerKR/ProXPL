@@ -4,8 +4,8 @@
 
 ## 0. Measured Results (verified on this tree)
 
-Wall-clock measurements of the release `prox` binary (Makefile build) in the
-development sandbox. Process startup (~1 ms) is included; treat the numbers
+Wall-clock measurements of the release `prox` binary (Makefile build) on the
+development machine. Process startup (~1 ms) is included; treat the numbers
 as indicative, not cross-machine comparable. Reproduce with the same snippets
 (they mirror `tests/language/` workloads).
 
