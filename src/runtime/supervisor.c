@@ -55,7 +55,8 @@ void initSupervisor(void) {
     printf("[Supervisor] Initialized Autonomic Self-Healing Subsystem.\n");
 }
 
-void markSupervisorRoots(void) {
+void markSupervisorRoots(VM* pvm) {
+    (void)pvm; /* markings route through the GC's active VM (gc.c) */
     if (!initialized) return;
     ChildSpec* curr = rootSupervisor.children;
     while (curr != NULL) {

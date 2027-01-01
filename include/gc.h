@@ -24,6 +24,13 @@ void markObject(Obj* object);
 // Mark a value as reachable
 void markValue(Value value);
 
+// GC root-marking hooks implemented by the scheduler and supervisor
+// subsystems (src/runtime/scheduler.c, supervisor.c). The VM being
+// collected is passed explicitly (upstream issue #39): markings go
+// into that VM's gray stack via the collector's active-VM routing.
+void markSchedulerRoots(VM* vm);
+void markSupervisorRoots(VM* vm);
+
 // Allocation wrapper that triggers GC if needed
 void* reallocate(void* pointer, size_t oldSize, size_t newSize);
 

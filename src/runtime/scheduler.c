@@ -146,7 +146,8 @@ static ObjTask* deque_steal(WorkerDeque* deque) {
 
 static ObjTask* currentTask = NULL;
 
-void markSchedulerRoots(void) {
+void markSchedulerRoots(VM* pvm) {
+    (void)pvm; /* markings route through the GC's active VM (gc.c) */
     if (currentTask != NULL) {
         markObject((Obj*)currentTask);
     }

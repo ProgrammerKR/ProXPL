@@ -21,15 +21,42 @@
 
 #define GC_HEAP_GROW_FACTOR 2
 
-// Access the global VM instance
-extern VM vm;
+/* GC self-state that is not per-VM: none. All collector state lives
+ * on the VM struct (gray stack, byte accounting, next-GC threshold)
+ * and every collector entry point takes the VM explicitly, so two
+ * VM instances never share collector state (upstream issue #39).
+ *
+ * The remaining coupling to other subsystems is the root-marking
+ * hooks below: scheduler and supervisor keep their pending-task
+ * queues module-globally (threading those through would require
+ * changing their ownership model), and the compiler keeps its
+ * current-function depth. Those hooks mark additional roots for
+ * the VM being collected. */
 
-extern void markSchedulerRoots(void);
-extern void markSupervisorRoots(void);
+extern void markSchedulerRoots(VM* pvm);
+extern void markSupervisorRoots(VM* pvm);
 
-static bool gcInProgress = false;
+static bool gcInProgress = false; /* re-entrancy guard, see collectGarbage() */
+
+/* The VM whose allocation is currently being accounted/marked.
+ * reallocate() and markObject() are called from dozens of sites
+ * that do not thread a VM pointer (allocators, stdlib natives,
+ * table/string helpers), so the collector resolves "this
+ * allocation belongs to which VM" through this single pointer.
+ * It is set by collectGarbage() for its duration and otherwise
+ * points at the VM most recently initialized/entered. This is
+ * the one deliberate piece of module-level state: with the
+ * single-interpreter runtime (cli: one VM; tests: sequential
+ * VMs) it never mixes VMs, and it is documented here rather
+ * than hidden inside scattered `extern VM vm` references. */
+static VM* activeVM = NULL;
+
+static VM* gcVM(void) {
+    return activeVM;
+}
 
 void initGC(VM* pvm) {
+    activeVM = pvm;
     pvm->grayCount = 0;
     pvm->grayCapacity = 0;
     pvm->grayStack = NULL;
@@ -38,26 +65,29 @@ void initGC(VM* pvm) {
 }
 
 void* reallocate(void* pointer, size_t oldSize, size_t newSize) {
-    if (newSize > oldSize) {
-        vm.bytesAllocated += (newSize - oldSize);
-        if (vm.metrics.profileMode && vm.bytesAllocated > vm.metrics.peakMemory) {
-            vm.metrics.peakMemory = vm.bytesAllocated;
-        }
-    } else {
-        size_t diff = oldSize - newSize;
-        if (vm.bytesAllocated >= diff) {
-            vm.bytesAllocated -= diff;
+    VM* pvm = gcVM();
+    if (pvm != NULL) {
+        if (newSize > oldSize) {
+            pvm->bytesAllocated += (newSize - oldSize);
+            if (pvm->metrics.profileMode && pvm->bytesAllocated > pvm->metrics.peakMemory) {
+                pvm->metrics.peakMemory = pvm->bytesAllocated;
+            }
         } else {
-            vm.bytesAllocated = 0;
+            size_t diff = oldSize - newSize;
+            if (pvm->bytesAllocated >= diff) {
+                pvm->bytesAllocated -= diff;
+            } else {
+                pvm->bytesAllocated = 0;
+            }
         }
-    }
-    
-    if (newSize > oldSize && !gcInProgress) {
+
+        if (newSize > oldSize && !gcInProgress) {
 #ifdef DEBUG_STRESS_GC
-        collectGarbage(&vm);
+            collectGarbage(pvm);
 #endif
-        if (vm.bytesAllocated > vm.nextGC) {
-            collectGarbage(&vm);
+            if (pvm->bytesAllocated > pvm->nextGC) {
+                collectGarbage(pvm);
+            }
         }
     }
 
@@ -87,16 +117,19 @@ void markObject(Obj* object) {
 
     object->isMarked = true;
 
-    if (vm.grayCapacity < vm.grayCount + 1) {
-        vm.grayCapacity = GROW_CAPACITY(vm.grayCapacity);
-        vm.grayStack = (Obj**)realloc(vm.grayStack, sizeof(Obj*) * vm.grayCapacity);
-        if (vm.grayStack == NULL) {
-            fprintf(stderr, "Fatal: Out of memory for gray stack.\n");
-            exit(1); 
+    {
+        VM* pvm = gcVM();
+        if (pvm == NULL) return;
+        if (pvm->grayCapacity < pvm->grayCount + 1) {
+            pvm->grayCapacity = GROW_CAPACITY(pvm->grayCapacity);
+            pvm->grayStack = (Obj**)realloc(pvm->grayStack, sizeof(Obj*) * pvm->grayCapacity);
+            if (pvm->grayStack == NULL) {
+                fprintf(stderr, "Fatal: Out of memory for gray stack.\n");
+                exit(1);
+            }
         }
+        pvm->grayStack[pvm->grayCount++] = object;
     }
-    
-    vm.grayStack[vm.grayCount++] = object;
 }
 
 void markValue(Value value) {
@@ -254,31 +287,31 @@ static void blackenObject(Obj* object) {
     }
 }
 
-static void markRoots(void) {
-    for (Value* slot = vm.stack; slot < vm.stackTop; slot++) {
+static void markRoots(VM* pvm) {
+    for (Value* slot = pvm->stack; slot < pvm->stackTop; slot++) {
         markValue(*slot);
     }
-    for (int i = 0; i < vm.frameCount; i++) {
-        markObject((Obj*)vm.frames[i].closure);
+    for (int i = 0; i < pvm->frameCount; i++) {
+        markObject((Obj*)pvm->frames[i].closure);
     }
-    for (ObjUpvalue* upvalue = vm.openUpvalues; upvalue != NULL; upvalue = upvalue->next) {
+    for (ObjUpvalue* upvalue = pvm->openUpvalues; upvalue != NULL; upvalue = upvalue->next) {
         markObject((Obj*)upvalue);
     }
-    markTable(&vm.globals);
-    markObject((Obj*)vm.initString);
-    markObject((Obj*)vm.cliArgs);
-    markTable(&vm.importer.modules);
-    for (int i = 0; i < vm.activeContextCount; i++) {
-        markObject((Obj*)vm.activeContextStack[i]);
+    markTable(&pvm->globals);
+    markObject((Obj*)pvm->initString);
+    markObject((Obj*)pvm->cliArgs);
+    markTable(&pvm->importer.modules);
+    for (int i = 0; i < pvm->activeContextCount; i++) {
+        markObject((Obj*)pvm->activeContextStack[i]);
     }
-    markSchedulerRoots();
-    markSupervisorRoots();
+    markSchedulerRoots(pvm);
+    markSupervisorRoots(pvm);
     markCompilerRoots();
 }
 
-static void traceReferences(void) {
-    while (vm.grayCount > 0) {
-        Obj* object = vm.grayStack[--vm.grayCount];
+static void traceReferences(VM* pvm) {
+    while (pvm->grayCount > 0) {
+        Obj* object = pvm->grayStack[--pvm->grayCount];
         if (object != NULL) blackenObject(object);
     }
 }
@@ -433,13 +466,12 @@ static void freeObject(Obj* object) {
     }
 }
 
-static void sweep(void) {
+static void sweep(VM* pvm) {
     Obj* previous = NULL;
-    Obj* object = vm.objects;
-    
+    Obj* object = pvm->objects;
     while (object != NULL) {
         if (object->isMarked) {
-            object->isMarked = false; // Unmark for next cycle
+            object->isMarked = false;
             previous = object;
             object = object->next;
         } else {
@@ -448,68 +480,69 @@ static void sweep(void) {
             if (previous != NULL) {
                 previous->next = object;
             } else {
-                vm.objects = object;
+                pvm->objects = object;
             }
-            
             freeObject(unreached);
         }
     }
 }
 
-void collectGarbage(VM* vm_ptr) {
-    (void)vm_ptr;
-    if (gcInProgress) return;
+void collectGarbage(VM* pvm) {
+    if (pvm == NULL || gcInProgress) return;
     gcInProgress = true;
-    
-    if (vm.metrics.profileMode) {
-        vm.metrics.gcCycles++;
+    VM* previousActive = activeVM;
+    activeVM = pvm;
+
+    if (pvm->metrics.profileMode) {
+        pvm->metrics.gcCycles++;
     }
 
 #ifdef DEBUG_LOG_GC
     printf("-- gc begin\n");
-    size_t before = vm.bytesAllocated;
+    size_t before = pvm->bytesAllocated;
 #endif
 
     clock_t start_time = clock();
 
-    markRoots();
-    traceReferences();
-    
-    tableRemoveWhite(&vm.strings);
-    
-    sweep();
-    
-    vm.nextGC = vm.bytesAllocated * GC_HEAP_GROW_FACTOR;
-    if (vm.nextGC < 1024 * 1024) {
-        vm.nextGC = 1024 * 1024;
+    markRoots(pvm);
+    traceReferences(pvm);
+
+    tableRemoveWhite(&pvm->strings);
+
+    sweep(pvm);
+
+    pvm->nextGC = pvm->bytesAllocated * GC_HEAP_GROW_FACTOR;
+    if (pvm->nextGC < 1024 * 1024) {
+        pvm->nextGC = 1024 * 1024;
     }
 
-    if (vm.metrics.profileMode) {
+    if (pvm->metrics.profileMode) {
         clock_t end_time = clock();
-        vm.metrics.totalGCPause += (double)(end_time - start_time) / CLOCKS_PER_SEC;
+        pvm->metrics.totalGCPause += (double)(end_time - start_time) / CLOCKS_PER_SEC;
     }
 
 #ifdef DEBUG_LOG_GC
     printf("-- gc end\n");
     printf("   collected %zu bytes (from %zu to %zu) next at %zu\n",
-           before - vm.bytesAllocated, before, vm.bytesAllocated, vm.nextGC);
+           before - pvm->bytesAllocated, before, pvm->bytesAllocated, pvm->nextGC);
 #endif
+    activeVM = previousActive;
     gcInProgress = false;
 }
 
-void freeObjects(VM* vm_ptr) {
-    (void)vm_ptr;
-    Obj* object = vm.objects;
+void freeObjects(VM* pvm) {
+    if (pvm == NULL) return;
+    Obj* object = pvm->objects;
     while (object != NULL) {
         Obj* next = object->next;
         freeObject(object);
         object = next;
     }
-    
-    vm.objects = NULL;
-    vm.bytesAllocated = 0;
-    free(vm.grayStack);
-    vm.grayStack = NULL;
-    vm.grayCount = 0;
-    vm.grayCapacity = 0;
+
+    pvm->objects = NULL;
+    pvm->bytesAllocated = 0;
+    free(pvm->grayStack);
+    pvm->grayStack = NULL;
+    pvm->grayCount = 0;
+    pvm->grayCapacity = 0;
 }
