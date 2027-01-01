@@ -49,6 +49,7 @@ typedef struct {
   Token previous;
   bool hadError;
   bool panicMode;
+  int depth; // parsePrecedence recursion guard (adversarial nesting)
 } CompilerParser;
 
 CompilerParser compParser;
@@ -414,7 +415,17 @@ ParseRule rules[] = {
   [TOKEN_EOF]           = {NULL,     NULL,   PREC_NONE},
 };
 
+// Guards adversarial nesting (100k parenthesized expressions
+// segfaulted the C stack here). Each level descends through
+// grouping -> expression -> parsePrecedence, so cap at 1000.
+#define MAX_COMPILE_DEPTH 1000
+
 static void parsePrecedence(Precedence precedence) {
+  if (compParser.depth >= MAX_COMPILE_DEPTH) {
+    errorAtCurrent("Too much nesting.");
+    return;
+  }
+  compParser.depth++;
   advance();
   ParseFn prefixRule = getRule(compParser.previous.type)->prefix;
   if (prefixRule == NULL) {
@@ -434,6 +445,7 @@ static void parsePrecedence(Precedence precedence) {
   if (canAssign && match(TOKEN_EQUAL)) {
     error("Invalid assignment target.");
   }
+  compParser.depth--;
 }
 
 static ParseRule* getRule(PxTokenType type) {
@@ -526,6 +538,7 @@ ObjFunction* compile(const char* source) {
   compParser.source = source;
   compParser.hadError = false;
   compParser.panicMode = false;
+  compParser.depth = 0;
 
   advance();
 

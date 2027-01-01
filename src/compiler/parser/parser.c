@@ -108,6 +108,24 @@ void initParser(Parser *parser, Token *tokens, int count, const char *source) {
   parser->hadError = false;
   parser->uiEnabled = false;
   parser->source = source;
+  parser->depth = 0;
+}
+
+// Maximum recursive-descent depth (nested groups, unary chains,
+// ** chains, blocks). Deeper input is a clean parse error:
+// "Too much nesting". Generous for real programs (this parser
+// spends a few hundred bytes of C stack per level, so at 1000
+// levels we stay far inside any normal stack) while refusing
+// the adversarial 100k-nesting inputs that segfaulted before.
+#define MAX_PARSE_DEPTH 1000
+
+static bool enterDepth(Parser *p) {
+  if (p->depth >= MAX_PARSE_DEPTH) {
+    parserError(p, "Too much nesting.");
+    return false;
+  }
+  p->depth++;
+  return true;
 }
 
 static void printErrorContext(const char* source, int line, int column) {
@@ -1476,6 +1494,7 @@ static Stmt *receiveStmt(Parser *p) {
 }
 
 static StmtList *block(Parser *p) {
+  if (!enterDepth(p)) return createStmtList();
   StmtList *statements = createStmtList();
 
   while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
@@ -1492,6 +1511,7 @@ static StmtList *block(Parser *p) {
   }
 
   consume(p, TOKEN_RIGHT_BRACE, "Expect '}'.");
+  p->depth--;
   return statements;
 }
 
@@ -1683,7 +1703,8 @@ static Expr *ternary(Parser *p) {
 static Expr *orExpr(Parser *p) {
   Expr *expr = andExpr(p);
 
-  while (match(p, 2, TOKEN_PIPE_PIPE, TOKEN_OR)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_PIPE_PIPE, TOKEN_OR)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = andExpr(p);
@@ -1697,7 +1718,8 @@ static Expr *orExpr(Parser *p) {
 static Expr *andExpr(Parser *p) {
   Expr *expr = bitwiseOr(p);
 
-  while (match(p, 2, TOKEN_AMPERSAND_AMPERSAND, TOKEN_AND)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_AMPERSAND_AMPERSAND, TOKEN_AND)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = bitwiseOr(p);
@@ -1710,7 +1732,8 @@ static Expr *andExpr(Parser *p) {
 
 static Expr *bitwiseOr(Parser *p) {
   Expr *expr = bitwiseXor(p);
-  while (match(p, 1, TOKEN_PIPE)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 1, TOKEN_PIPE)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = bitwiseXor(p);
@@ -1722,7 +1745,8 @@ static Expr *bitwiseOr(Parser *p) {
 
 static Expr *bitwiseXor(Parser *p) {
   Expr *expr = bitwiseAnd(p);
-  while (match(p, 1, TOKEN_CARET)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 1, TOKEN_CARET)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = bitwiseAnd(p);
@@ -1734,7 +1758,8 @@ static Expr *bitwiseXor(Parser *p) {
 
 static Expr *bitwiseAnd(Parser *p) {
   Expr *expr = equality(p);
-  while (match(p, 1, TOKEN_AMPERSAND)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 1, TOKEN_AMPERSAND)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = equality(p);
@@ -1747,7 +1772,8 @@ static Expr *bitwiseAnd(Parser *p) {
 static Expr *equality(Parser *p) {
   Expr *expr = comparison(p);
 
-  while (match(p, 2, TOKEN_EQUAL_EQUAL, TOKEN_BANG_EQUAL)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_EQUAL_EQUAL, TOKEN_BANG_EQUAL)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = comparison(p);
@@ -1761,7 +1787,8 @@ static Expr *equality(Parser *p) {
 static Expr *comparison(Parser *p) {
   Expr *expr = bitwiseShift(p);
 
-  while (match(p, 4, TOKEN_GREATER, TOKEN_GREATER_EQUAL, TOKEN_LESS,
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 4, TOKEN_GREATER, TOKEN_GREATER_EQUAL, TOKEN_LESS,
                TOKEN_LESS_EQUAL)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
@@ -1775,7 +1802,8 @@ static Expr *comparison(Parser *p) {
 
 static Expr *bitwiseShift(Parser *p) {
   Expr *expr = term(p);
-  while (match(p, 2, TOKEN_LESS_LESS, TOKEN_GREATER_GREATER)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_LESS_LESS, TOKEN_GREATER_GREATER)) {
      Token op = previous(p);
      char *opStr = tokenToString(op);
      Expr *right = term(p);
@@ -1788,7 +1816,8 @@ static Expr *bitwiseShift(Parser *p) {
 static Expr *term(Parser *p) {
   Expr *expr = factor(p);
 
-  while (match(p, 2, TOKEN_PLUS, TOKEN_MINUS)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_PLUS, TOKEN_MINUS)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = factor(p);
@@ -1807,11 +1836,13 @@ static Expr *power(Parser *p) {
   Expr *expr = unary(p);
 
   if (match(p, 1, TOKEN_STAR_STAR)) {
+    if (!enterDepth(p)) return expr;
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = power(p);
     expr = createBinaryExpr(expr, opStr, right, op.line, 0);
     free(opStr);
+    p->depth--;
   }
 
   return expr;
@@ -1820,7 +1851,8 @@ static Expr *power(Parser *p) {
 static Expr *factor(Parser *p) {
   Expr *expr = power(p);
 
-  while (match(p, 4, TOKEN_SLASH, TOKEN_STAR, TOKEN_PERCENT, TOKEN_AT)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 4, TOKEN_SLASH, TOKEN_STAR, TOKEN_PERCENT, TOKEN_AT)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = power(p);
@@ -1832,21 +1864,28 @@ static Expr *factor(Parser *p) {
 }
 
 static Expr *unary(Parser *p) {
+  if (!enterDepth(p)) return createLiteralExpr(NULL_VAL, previous(p).line, 0);
   if (match(p, 1, TOKEN_AWAIT)) {
       Token op = previous(p);
       Expr *right = unary(p);
+    p->depth--;
       return createAwaitExpr(right, op.line, 0);
   }
   if (match(p, 3, TOKEN_BANG, TOKEN_MINUS, TOKEN_TILDE)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = unary(p);
+    p->depth--;
     Expr *expr = createUnaryExpr(opStr, right, op.line, 0);
     free(opStr);
     return expr;
   }
 
-  return call(p);
+  {
+    Expr *prim = call(p);
+    p->depth--;
+    return prim;
+  }
 }
 
 static Expr *call(Parser *p) {
