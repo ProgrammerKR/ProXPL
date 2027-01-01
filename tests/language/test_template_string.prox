@@ -1,0 +1,36 @@
+// Regression tests for template literals (backtick strings
+// with ${...} interpolation). Parts and interpolated values
+// join with the same conversion rules as string concatenation.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+let name = "world";
+assertEq(`hello ${name}`, "hello world", "basic interpolation");
+assertEq(`${1 + 2}`, "3", "arithmetic expression");
+assertEq(`plain`, "plain", "no interpolation");
+
+let x = 5;
+assertEq(`x=${x}, x+1=${x + 1}!`, "x=5, x+1=6!", "multiple interpolations");
+assertEq(`a${"b"}c`, "abc", "string literal inside interpolation");
+
+func greet(n) { return "hi " + n; }
+assertEq(`${greet("bob")}`, "hi bob", "call expression");
+
+let items = [1, 2, 3];
+assertEq(`len=${len(items)}`, "len=3", "builtin call inside interpolation");
+assertEq(`items=${items}`, "items=[1, 2, 3]", "list value interpolation");
+assertEq(`${true}`, "true", "boolean interpolation");
+assertEq(`${null}`, "null", "null interpolation");
+
+// Escaped interpolation stays literal; standard escapes work.
+assertEq(`cost: \${5}`, "cost: ${5}", "escaped interpolation is literal");
+assertEq(`line1\nline2`, "line1\nline2", "newline escape in template");
+
+print("All template string tests passed.");

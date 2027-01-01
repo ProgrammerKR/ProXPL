@@ -1,0 +1,46 @@
+// Tests for the Collections wrapper helpers: sum (native
+// delegation), min/max, zip, enumerate.
+
+use std.lib.collections;
+
+func assert(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+func assert_eq(got, expected, message) {
+    if (got == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(got) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+assert_eq(Collections.sum([1, 2, 3]), 6, "sum of numbers");
+assert_eq(Collections.sum([]), 0, "sum of empty list");
+assert_eq(Collections.sum([1.5, 2.5]), 4, "sum of floats");
+assert_eq(Collections.sum([1, "skip", 2]), 3, "sum skips non-numbers");
+
+assert_eq(Collections.min([3, 1, 2]), 1, "min of list");
+assert_eq(Collections.max([3, 1, 2]), 3, "max of list");
+assert_eq(Collections.min([5]), 5, "min of singleton");
+assert_eq(Collections.max([-2, -9]), -2, "max of negatives");
+assert(Collections.min([]) == null, "min of empty list is null");
+assert(Collections.max([]) == null, "max of empty list is null");
+
+assert_eq(to_string(Collections.zip([1, 2], ["a", "b"])), "[[1, \"a\"], [2, \"b\"]]",
+          "zip pairs by index");
+assert_eq(to_string(Collections.zip([1, 2, 3], ["a", "b"])), "[[1, \"a\"], [2, \"b\"]]",
+          "zip stops at shorter list");
+assert_eq(to_string(Collections.zip([], [1])), "[]", "zip with empty list");
+
+assert_eq(to_string(Collections.enumerate(["x", "y"])), "[[0, \"x\"], [1, \"y\"]]",
+          "enumerate pairs index and value");
+assert_eq(to_string(Collections.enumerate([])), "[]", "enumerate empty list");
+
+print("All Collections helper tests passed.");
