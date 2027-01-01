@@ -87,7 +87,7 @@ static prox_sock_t proxSockOf(Value v) {
 static Value makeSocketHandle(prox_sock_t fd, const char* tag) {
     ObjString* tagObj = copyString(tag, (int)strlen(tag));
     push(&vm, OBJ_VAL(tagObj));
-    ObjForeign* foreign = newForeign(tagObj, (void*)(intptr_t)fd, proxSocketFinalizer);
+    ObjForeign* foreign = newForeign(tagObj, (void*)(intptr_t)fd, NULL, proxSocketFinalizer);
     pop(&vm);
     return OBJ_VAL(foreign);
 }

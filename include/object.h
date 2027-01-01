@@ -325,7 +325,10 @@ void intentAddResolver(ObjIntent* intent, ObjResolver* resolver);
 ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler, ResolverPattern *patterns, int patternCount);
 struct ObjList *newList(void);
 struct ObjDictionary *newDictionary(void);
-ObjForeign *newForeign(ObjString* name, void* library, void* function);
+// Foreign handle: `library` is the opaque payload, `function`
+// an optional callable C target (FFI), and `finalizer` an
+// optional payload destructor the GC runs on collection/shutdown.
+ObjForeign *newForeign(ObjString* name, void* library, void* function, void (*finalizer)(void*));
 struct ObjTask *newTask(void* hdl, ResumeFn resume);
 ObjTensor *newTensor(int dimCount, int *dims, double *data);
 ObjContext *newContext(ObjString *name);

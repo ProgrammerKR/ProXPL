@@ -75,7 +75,7 @@ ObjForeign* loadForeign(ObjString* libraryPath, ObjString* symbolName) {
     }
 #endif
 
-    return newForeign(symbolName, handle, symbol);
+    return newForeign(symbolName, handle, symbol, NULL);
 }
 
 Value callForeign(ObjForeign* foreign, int argCount, Value* args) {

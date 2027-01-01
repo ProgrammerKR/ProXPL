@@ -51,12 +51,17 @@ ObjNative *newNative(NativeFn function) {
   return native;
 }
 
-ObjForeign *newForeign(ObjString* name, void* library, void* function) {
+ObjForeign *newForeign(ObjString* name, void* library, void* function, void (*finalizer)(void*)) {
   ObjForeign *foreign = ALLOCATE_OBJ(ObjForeign, OBJ_FOREIGN);
   foreign->name = name;
   foreign->library = library;
   foreign->function = function;
-  foreign->finalizer = NULL;
+  // `function` (callable target, e.g. FFI) and `finalizer`
+  // (payload destructor run by the GC on collection/shutdown)
+  // are independent slots. They were previously conflated:
+  // the destructor was stored as the callable and `finalizer`
+  // forced to NULL, so net/builder payloads were never freed.
+  foreign->finalizer = finalizer;
   return foreign;
 }
 
