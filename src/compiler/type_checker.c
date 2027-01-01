@@ -11,6 +11,10 @@
 
 // --- Memory & Helper Functions ---
 
+// Stack of enclosing class names, set while checking method
+// bodies so `this` expressions carry the class name (nominal
+// enforcement). Set/reset in STMT_CLASS_DECL; single-threaded
+// checker, restore-on-exit semantics.
 static TypeInfo createType(TypeKind kind) {
     TypeInfo t;
     memset(&t, 0, sizeof(TypeInfo));
@@ -19,11 +23,12 @@ static TypeInfo createType(TypeKind kind) {
 }
 
 // Map a parameter annotation name to a TypeInfo, mirroring the
-// parser's annotationTypeKind set for returns. `any` and unknown
-// (nominal) names become UNKNOWN — nameless for `any` so it stays
-// fully permissive, named otherwise so structural equality can
-// tell two different nominal annotations apart. Nominal class
-// enforcement at call sites is future work (see index.md).
+// parser's annotationTypeKind set for returns. `any` becomes
+// nameless UNKNOWN (fully permissive). Any other name is a
+// nominal type: TYPE_CLASS with the name attached, so call-site
+// checking can reject values that are not instances of (or
+// subclasses of) that class. UNKNOWN-actual arguments stay
+// permissive — unannotated/dynamic values are not rejected.
 static TypeInfo paramAnnotationType(const char* name) {
     if (strcmp(name, "int") == 0) return createType(TYPE_INT);
     if (strcmp(name, "float") == 0) return createType(TYPE_FLOAT);
@@ -34,7 +39,7 @@ static TypeInfo paramAnnotationType(const char* name) {
         return createType(TYPE_FUNCTION);
     }
     if (strcmp(name, "any") == 0) return createType(TYPE_UNKNOWN);
-    TypeInfo t = createType(TYPE_UNKNOWN);
+    TypeInfo t = createType(TYPE_CLASS);
     t.name = strdup(name);
     return t;
 }
@@ -523,9 +528,21 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
                          for (int i = 0; i < argCount; i++) {
                              TypeInfo expected = callee.paramTypes[i];
                              TypeInfo actual = argTypes[i];
-                             if (expected.kind == TYPE_UNKNOWN ||
-                                 actual.kind == TYPE_UNKNOWN) {
+                             if (actual.kind == TYPE_UNKNOWN) {
                                  continue;
+                             }
+                             if (expected.kind == TYPE_UNKNOWN &&
+                                 expected.name == NULL) {
+                                 continue;
+                             }
+                             if (expected.kind == TYPE_CLASS &&
+                                 actual.kind != TYPE_CLASS) {
+                                 // Nominal parameter: only class
+                                 // instances (or unknowns, skipped
+                                 // above) satisfy it.
+                                 error(checker, expr->line,
+                                       "Argument type mismatch in call.");
+                                 break;
                              }
                              if (!isTypesEqual(expected, actual) &&
                                  !(expected.kind == TYPE_FLOAT &&
@@ -562,17 +579,29 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
 
         case EXPR_THIS:
             result = createType(TYPE_CLASS);
+            result.name = checker->currentClassName
+                ? strdup(checker->currentClassName) : NULL;
             break;
 
-        case EXPR_NEW:
-             freeTypeInfoMembers(checkExpr(checker, expr->as.new_expr.clazz));
+        case EXPR_NEW: {
+             Expr *clazzExpr = expr->as.new_expr.clazz;
+             if (clazzExpr && clazzExpr->type == EXPR_VARIABLE) {
+                 // Instance of the named class: carry the name so
+                 // nominal parameter checking can compare it.
+                 result = createType(TYPE_CLASS);
+                 const char *cn = clazzExpr->as.variable.name;
+                 result.name = cn ? strdup(cn) : NULL;
+             } else {
+                 freeTypeInfoMembers(checkExpr(checker, clazzExpr));
+                 result = createType(TYPE_CLASS);
+             }
              if (expr->as.new_expr.args) {
                  for(int i=0; i<expr->as.new_expr.args->count; i++) {
                      freeTypeInfoMembers(checkExpr(checker, expr->as.new_expr.args->items[i]));
                  }
              }
-             result = createType(TYPE_CLASS);
              break;
+        }
 
 
         case EXPR_INDEX: {
@@ -847,7 +876,11 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                 }
             }
             
-            // Methods
+            // Methods (this-expressions inside take the enclosing
+            // class name for nominal checking; restore after.)
+            char* savedClassName = checker->currentClassName;
+            checker->currentClassName = stmt->as.class_decl.name
+                ? strdup(stmt->as.class_decl.name) : NULL;
             StmtList* methods = stmt->as.class_decl.methods;
             if (methods) {
                 // Technically should enter class scope or handle 'this'
@@ -859,6 +892,8 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                      checker->suppressNextFuncDefine = false;
                 }
             }
+            free(checker->currentClassName);
+            checker->currentClassName = savedClassName;
             
             // Interface/Trait Resolution
             StringList* interfaces = stmt->as.class_decl.interfaces;
@@ -1208,6 +1243,7 @@ void initTypeChecker(TypeChecker *checker) {
     checker->currentScope = NULL;
     checker->suppressNextFuncDefine = false;
     checker->currentReturnType = NULL;
+    checker->currentClassName = NULL;
     beginScope(checker); // Global Scope
     
     // Define Builtins

@@ -50,6 +50,11 @@ typedef struct {
     // are not body-checked by this checker, so returns inside them
     // never consult it.
     TypeInfo* currentReturnType;
+    // Name of the class whose methods are currently being
+    // checked (NULL outside class bodies). Names `this`
+    // expressions for nominal class checking; restored after
+    // the class body.
+    char* currentClassName;
 } TypeChecker;
 
 // --- API ---

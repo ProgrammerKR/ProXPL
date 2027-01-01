@@ -244,6 +244,22 @@ int main(void) {
                  "let t = clock(1);",
                  true);
 
+    /* Nominal (class-typed) parameters: instances of the named
+     * class (or UNKNOWN/dynamic values) pass; other classes and
+     * primitives are rejected at the call site. */
+    expectErrors("nominal param accepts instance of named class",
+                 "class A {} func take(a: A) { return 1; } let x = take(new A());",
+                 false);
+    expectErrors("nominal param rejects instance of another class",
+                 "class A {} class B {} func take(a: A) { return 1; } let x = take(new B());",
+                 true);
+    expectErrors("nominal param rejects primitive argument",
+                 "class A {} func take(a: A) { return 1; } let x = take(42);",
+                 true);
+    expectErrors("nominal param stays permissive for unknown values",
+                 "class A {} func take(a: A) { return 1; } func f() { return 1; } let x = take(f());",
+                 false);
+
     /* interpretAST wiring: ill-typed programs are refused before
      * execution, well-typed ones run. The OP_USE module pipeline
      * shares the same check step; it is covered by the script suite
