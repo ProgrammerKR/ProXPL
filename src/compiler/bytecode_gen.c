@@ -693,9 +693,22 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
                 Value emptyStr = OBJ_VAL(copyString("", 0));
                 emitConstant(gen, emptyStr, expr->line);
             } else {
-                genExpr(gen, parts->items[0]);
-                for (int i = 1; i < parts->count; i++) {
+                // A template literal is always a string: seed
+                // with "" and stringify each part through the
+                // to_string builtin, so a lone interpolation
+                // (${1 + 2}) yields "3" and composite values
+                // (lists, tensors, instances) render exactly as
+                // print/to_string render them. (Raw OP_ADD on a
+                // tensor operand would take the tensor-arithmetic
+                // path instead of stringifying.)
+                Value emptyStr = OBJ_VAL(copyString("", 0));
+                emitConstant(gen, emptyStr, expr->line);
+                Value toStringName = OBJ_VAL(copyString("to_string", 9));
+                for (int i = 0; i < parts->count; i++) {
+                    emitConstOp(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, toStringName, expr->line);
                     genExpr(gen, parts->items[i]);
+                    writeChunk(gen->chunk, OP_CALL, expr->line);
+                    emitByte(gen, 1, expr->line);
                     writeChunk(gen->chunk, OP_ADD, expr->line);
                 }
             }
