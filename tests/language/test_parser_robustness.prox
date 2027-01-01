@@ -9,6 +9,9 @@
 //                     cannot progress on mismatch)
 //   match garbage  -> same progress hazard in match arms
 //   "{ = }"        -> block() progress guard coverage
+//   "switch case=>\"\"" -> infinite loop in switchStmt's
+//                     case-body loop (statement made no
+//                     progress in error recovery)
 //
 // Every fixture must FAIL CLEANLY with exit code 65 (parse
 // error) — never crash (139/SIGSEGV), never hang — when run
@@ -39,7 +42,8 @@ let fixtures = [
     "tests/language/robust_bracket.txt",
     "tests/language/robust_enum_hang.txt",
     "tests/language/robust_match.txt",
-    "tests/language/robust_brace_eq.txt"
+    "tests/language/robust_brace_eq.txt",
+    "tests/language/robust_switch_hang.txt"
 ];
 
 for (let i = 0; i < len(fixtures); i = i + 1) {

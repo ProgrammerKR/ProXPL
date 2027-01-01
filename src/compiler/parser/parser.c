@@ -1584,7 +1584,16 @@ static Stmt *switchStmt(Parser *p) {
       StmtList *caseStmts = createStmtList();
       while (!check(p, TOKEN_CASE) && !check(p, TOKEN_DEFAULT) &&
              !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        int prevCurrent = p->current;
         appendStmt(caseStmts, statement(p));
+        // Progress guard (canonical block() idiom): a statement
+        // that fails to consume any token (e.g. primary() error
+        // recovery on `=>`) would otherwise loop forever here.
+        if (p->current == prevCurrent && !check(p, TOKEN_CASE) &&
+            !check(p, TOKEN_DEFAULT) && !check(p, TOKEN_RIGHT_BRACE) &&
+            !isAtEnd(p)) {
+          advance(p);
+        }
       }
 
       appendSwitchCase(cases, caseValue, caseStmts);
@@ -1598,7 +1607,13 @@ static Stmt *switchStmt(Parser *p) {
       defaultCase = createStmtList();
       while (!check(p, TOKEN_CASE) && !check(p, TOKEN_DEFAULT) &&
              !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        int prevCurrent = p->current;
         appendStmt(defaultCase, statement(p));
+        if (p->current == prevCurrent && !check(p, TOKEN_CASE) &&
+            !check(p, TOKEN_DEFAULT) && !check(p, TOKEN_RIGHT_BRACE) &&
+            !isAtEnd(p)) {
+          advance(p);
+        }
       }
     } else {
       parserError(p, "Expect 'case' or 'default' in switch body.");
