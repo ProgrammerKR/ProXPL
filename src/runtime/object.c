@@ -21,7 +21,9 @@ extern VM vm;
   (type *)allocateObject(sizeof(type), objectType)
 
 static Obj *allocateObject(size_t size, ObjType type) {
-  Obj *object = (Obj *)reallocate(NULL, 0, size);
+  // Ownership (issue #39): convenience constructors link objects
+  // into the global VM's list; see gc.h for the full rules.
+  Obj *object = (Obj *)reallocate(&vm, NULL, 0, size);
   object->type = type;
   object->isMarked = false; // Initialize to prevent garbage values
   object->next = vm.objects;
@@ -94,14 +96,14 @@ ObjString *takeString(char *chars, int length) {
   
   ObjString *interned = tableFindString(&vm.strings, chars, length, hash);
   if (interned != NULL) {
-      FREE_ARRAY(char, chars, length + 1);
+      FREE_ARRAY(&vm, char, chars, length + 1);
       return interned;
   }
 
   // With Flexible Array Member, we cannot "take" the pointer. We must copy.
   // allocateString copies 'chars', so we must free the original 'chars' now.
   ObjString* string = allocateString(chars, length, hash);
-  FREE_ARRAY(char, chars, length + 1);
+  FREE_ARRAY(&vm, char, chars, length + 1);
   return string;
 }
 
@@ -244,7 +246,7 @@ ObjClosure *newClosure(ObjFunction *function) {
     extern VM vm;
     push(&vm, OBJ_VAL(closure));
 
-    ObjUpvalue **upvalues = ALLOCATE(ObjUpvalue*, function->upvalueCount);
+    ObjUpvalue **upvalues = ALLOCATE(&vm, ObjUpvalue*, function->upvalueCount);
     for (int i = 0; i < function->upvalueCount; i++) {
       upvalues[i] = NULL;
     }
@@ -320,7 +322,7 @@ ObjTensor *newTensor(int dimCount, int *dims, double *data) {
     push(&vm, OBJ_VAL(tensor));
 
     if (dimCount > 0 && dims != NULL) {
-        tensor->dims = ALLOCATE(int, dimCount);
+        tensor->dims = ALLOCATE(&vm, int, dimCount);
         memcpy(tensor->dims, dims, sizeof(int) * (size_t)dimCount);
 
         long long total = 1;
@@ -339,7 +341,7 @@ ObjTensor *newTensor(int dimCount, int *dims, double *data) {
         tensor->size = (int)total;
 
         if (tensor->size > 0) {
-            tensor->data = ALLOCATE(double, tensor->size);
+            tensor->data = ALLOCATE(&vm, double, tensor->size);
             if (data != NULL) {
                 memcpy(tensor->data, data, sizeof(double) * (size_t)tensor->size);
             } else {
@@ -382,7 +384,7 @@ void intentAddResolver(ObjIntent* intent, ObjClosure* resolver) {
     intent->resolverCapacity = GROW_CAPACITY(oldCapacity);
     push(&vm, OBJ_VAL(intent));
     push(&vm, OBJ_VAL(resolver));
-    intent->resolvers = GROW_ARRAY(ObjClosure*, intent->resolvers, oldCapacity, intent->resolverCapacity);
+    intent->resolvers = GROW_ARRAY(&vm, ObjClosure*, intent->resolvers, oldCapacity, intent->resolverCapacity);
     pop(&vm);
     pop(&vm);
   }
@@ -422,7 +424,7 @@ ObjChannel *newChannel(int capacity) {
   channel->waitingSenders = NULL;
   if (capacity > 0) {
       push(&vm, OBJ_VAL(channel));
-      channel->buffer = ALLOCATE(Value, capacity);
+      channel->buffer = ALLOCATE(&vm, Value, capacity);
       for (int i = 0; i < capacity; i++) channel->buffer[i] = NULL_VAL;
       pop(&vm);
   }

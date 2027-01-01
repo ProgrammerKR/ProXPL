@@ -189,7 +189,7 @@ static Value native_split(int argCount, Value* args) {
             if (list->capacity < list->count + 1) {
                 int old = list->capacity;
                 list->capacity = GROW_CAPACITY(old);
-                list->items = GROW_ARRAY(Value, list->items, old, list->capacity);
+                list->items = GROW_ARRAY(&vm, Value, list->items, old, list->capacity);
             }
             list->items[list->count++] = pop(&vm);
         }
@@ -209,7 +209,7 @@ static Value native_split(int argCount, Value* args) {
         if (list->capacity < list->count + 1) {
             int old = list->capacity;
             list->capacity = GROW_CAPACITY(old);
-            list->items = GROW_ARRAY(Value, list->items, old, list->capacity);
+            list->items = GROW_ARRAY(&vm, Value, list->items, old, list->capacity);
         }
         list->items[list->count++] = pop(&vm);
 

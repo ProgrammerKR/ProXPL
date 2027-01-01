@@ -40,7 +40,7 @@ Value prox_rt_add(Value a, Value b) {
             push(&vm, b);
         }
         int length = sA->length + sB->length;
-        char* chars = ALLOCATE(char, (size_t)length + 1);
+        char* chars = ALLOCATE(&vm, char, (size_t)length + 1);
         memcpy(chars, sA->chars, (size_t)sA->length);
         memcpy(chars + sA->length, sB->chars, (size_t)sB->length);
         chars[length] = '\0';

@@ -200,7 +200,7 @@ void appendToList(ObjList* list, Value value) {
         }
         int oldCapacity = list->capacity;
         list->capacity = GROW_CAPACITY(oldCapacity);
-        list->items = GROW_ARRAY(Value, list->items, oldCapacity, list->capacity);
+        list->items = GROW_ARRAY(&vm, Value, list->items, oldCapacity, list->capacity);
         if (rooted) {
             pop(&vm);
             pop(&vm);

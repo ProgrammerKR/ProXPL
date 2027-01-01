@@ -42,6 +42,6 @@ bool generateBytecode(StmtList* statements, ObjFunction* function);
 
 Value evaluateComptime(StmtList* statements);
 
-void markCompilerRoots();
+void markCompilerRoots(VM* pvm);
 
 #endif

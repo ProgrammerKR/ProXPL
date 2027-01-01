@@ -8,6 +8,9 @@
 #include <string.h>
 
 #include "memory.h"
+
+// Value-array allocation is GC-accounted to the global VM (see gc.h).
+extern VM vm;
 #include "object.h"
 #include "value.h"
 
@@ -23,7 +26,7 @@ void writeValueArray(ValueArray *array, Value value) {
     int oldCapacity = array->capacity;
     array->capacity = GROW_CAPACITY(oldCapacity);
     array->values =
-        GROW_ARRAY(Value, array->values, oldCapacity, array->capacity);
+        GROW_ARRAY(&vm, Value, array->values, oldCapacity, array->capacity);
   }
 
   array->values[array->count] = value;
@@ -31,7 +34,7 @@ void writeValueArray(ValueArray *array, Value value) {
 }
 
 void freeValueArray(ValueArray *array) {
-  FREE_ARRAY(Value, array->values, array->capacity);
+  FREE_ARRAY(&vm, Value, array->values, array->capacity);
   initValueArray(array);
 }
 

@@ -529,10 +529,10 @@ ObjFunction* compile(const char* source) {
   return compParser.hadError ? NULL : function;
 }
 
-void markCompilerRoots(void) {
+void markCompilerRoots(VM* pvm) {
   Compiler* compiler = current;
   while (compiler != NULL) {
-    markObject((Obj*)compiler->function);
+    markObject(pvm, (Obj*)compiler->function);
     compiler = compiler->enclosing;
   }
 }

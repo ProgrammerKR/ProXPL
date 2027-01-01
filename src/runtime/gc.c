@@ -21,42 +21,23 @@
 
 #define GC_HEAP_GROW_FACTOR 2
 
-/* GC self-state that is not per-VM: none. All collector state lives
- * on the VM struct (gray stack, byte accounting, next-GC threshold)
- * and every collector entry point takes the VM explicitly, so two
- * VM instances never share collector state (upstream issue #39).
+/* All collector state lives on the VM struct (gray stack, byte
+ * accounting, next-GC threshold, re-entrancy guard) and every
+ * allocation/marking entry point takes the VM explicitly
+ * (upstream issue #39): two VM instances never share collector
+ * state, and this file holds no module-level GC state.
  *
- * The remaining coupling to other subsystems is the root-marking
- * hooks below: scheduler and supervisor keep their pending-task
- * queues module-globally (threading those through would require
- * changing their ownership model), and the compiler keeps its
- * current-function depth. Those hooks mark additional roots for
- * the VM being collected. */
+ * Root-marking hooks for the scheduler, supervisor, and compiler
+ * subsystems mark additional roots (their queues/stacks remain
+ * module-global by design); they receive the VM being collected.
+ * See gc.h for the ownership rules and the documented residual
+ * global coupling in object constructors/chunk buffers. */
 
 extern void markSchedulerRoots(VM* pvm);
 extern void markSupervisorRoots(VM* pvm);
 
-static bool gcInProgress = false; /* re-entrancy guard, see collectGarbage() */
-
-/* The VM whose allocation is currently being accounted/marked.
- * reallocate() and markObject() are called from dozens of sites
- * that do not thread a VM pointer (allocators, stdlib natives,
- * table/string helpers), so the collector resolves "this
- * allocation belongs to which VM" through this single pointer.
- * It is set by collectGarbage() for its duration and otherwise
- * points at the VM most recently initialized/entered. This is
- * the one deliberate piece of module-level state: with the
- * single-interpreter runtime (cli: one VM; tests: sequential
- * VMs) it never mixes VMs, and it is documented here rather
- * than hidden inside scattered `extern VM vm` references. */
-static VM* activeVM = NULL;
-
-static VM* gcVM(void) {
-    return activeVM;
-}
-
 void initGC(VM* pvm) {
-    activeVM = pvm;
+    pvm->gcInProgress = false;
     pvm->grayCount = 0;
     pvm->grayCapacity = 0;
     pvm->grayStack = NULL;
@@ -64,8 +45,7 @@ void initGC(VM* pvm) {
     pvm->nextGC = 1024 * 1024;
 }
 
-void* reallocate(void* pointer, size_t oldSize, size_t newSize) {
-    VM* pvm = gcVM();
+void* reallocate(VM* pvm, void* pointer, size_t oldSize, size_t newSize) {
     if (pvm != NULL) {
         if (newSize > oldSize) {
             pvm->bytesAllocated += (newSize - oldSize);
@@ -81,7 +61,7 @@ void* reallocate(void* pointer, size_t oldSize, size_t newSize) {
             }
         }
 
-        if (newSize > oldSize && !gcInProgress) {
+        if (newSize > oldSize && !pvm->gcInProgress) {
 #ifdef DEBUG_STRESS_GC
             collectGarbage(pvm);
 #endif
@@ -105,7 +85,7 @@ void* reallocate(void* pointer, size_t oldSize, size_t newSize) {
     return result;
 }
 
-void markObject(Obj* object) {
+void markObject(VM* pvm, Obj* object) {
     if (object == NULL) return;
     if (object->isMarked) return;
 
@@ -117,32 +97,29 @@ void markObject(Obj* object) {
 
     object->isMarked = true;
 
-    {
-        VM* pvm = gcVM();
-        if (pvm == NULL) return;
-        if (pvm->grayCapacity < pvm->grayCount + 1) {
-            pvm->grayCapacity = GROW_CAPACITY(pvm->grayCapacity);
-            pvm->grayStack = (Obj**)realloc(pvm->grayStack, sizeof(Obj*) * pvm->grayCapacity);
-            if (pvm->grayStack == NULL) {
-                fprintf(stderr, "Fatal: Out of memory for gray stack.\n");
-                exit(1);
-            }
+    if (pvm == NULL) return;
+    if (pvm->grayCapacity < pvm->grayCount + 1) {
+        pvm->grayCapacity = GROW_CAPACITY(pvm->grayCapacity);
+        pvm->grayStack = (Obj**)realloc(pvm->grayStack, sizeof(Obj*) * pvm->grayCapacity);
+        if (pvm->grayStack == NULL) {
+            fprintf(stderr, "Fatal: Out of memory for gray stack.\n");
+            exit(1);
         }
-        pvm->grayStack[pvm->grayCount++] = object;
     }
+    pvm->grayStack[pvm->grayCount++] = object;
 }
 
-void markValue(Value value) {
-    if (IS_OBJ(value)) markObject(AS_OBJ(value));
+void markValue(VM* pvm, Value value) {
+    if (IS_OBJ(value)) markObject(pvm, AS_OBJ(value));
 }
 
-static void markArray(ValueArray* array) {
+static void markArray(VM* pvm, ValueArray* array) {
     for (int i = 0; i < array->count; i++) {
-        markValue(array->values[i]);
+        markValue(pvm, array->values[i]);
     }
 }
 
-static void blackenObject(Obj* object) {
+static void blackenObject(VM* pvm, Obj* object) {
 #ifdef DEBUG_LOG_GC
     printf("%p blacken ", (void*)object);
     printObject(OBJ_VAL(object));
@@ -155,116 +132,116 @@ static void blackenObject(Obj* object) {
             break;
         case OBJ_FUNCTION: {
             ObjFunction* function = (ObjFunction*)object;
-            markObject((Obj*)function->name);
-            markObject((Obj*)function->ownerClass);
-            markArray(&function->chunk.constants);
+            markObject(pvm, (Obj*)function->name);
+            markObject(pvm, (Obj*)function->ownerClass);
+            markArray(pvm, &function->chunk.constants);
             break;
         }
         case OBJ_MODULE: {
             ObjModule* module = (ObjModule*)object;
-            markObject((Obj*)module->name);
-            markTable(&module->exports);
+            markObject(pvm, (Obj*)module->name);
+            markTable(pvm, &module->exports);
             break;
         }
         case OBJ_FOREIGN: {
             ObjForeign* foreign = (ObjForeign*)object;
-            markObject((Obj*)foreign->name);
+            markObject(pvm, (Obj*)foreign->name);
             break;
         }
         case OBJ_CLOSURE: {
             ObjClosure* closure = (ObjClosure*)object;
-            markObject((Obj*)closure->function);
+            markObject(pvm, (Obj*)closure->function);
             if (closure->upvalues != NULL) {
                 for (int i = 0; i < closure->upvalueCount; i++) {
-                    markObject((Obj*)closure->upvalues[i]);
+                    markObject(pvm, (Obj*)closure->upvalues[i]);
                 }
             }
             break;
         }
         case OBJ_UPVALUE:
-            markValue(((ObjUpvalue*)object)->closed);
+            markValue(pvm, ((ObjUpvalue*)object)->closed);
             break;
         case OBJ_CLASS: {
             struct ObjClass* klass = (struct ObjClass*)object;
-            markObject((Obj*)klass->name);
-            markTable(&klass->methods);
+            markObject(pvm, (Obj*)klass->name);
+            markTable(pvm, &klass->methods);
             for (int i = 0; i < klass->interfaceCount; i++) {
-                markValue(klass->interfaces[i]);
+                markValue(pvm, klass->interfaces[i]);
             }
             break;
         }
         case OBJ_INTERFACE: {
             ObjInterface* interface = (ObjInterface*)object;
-            markObject((Obj*)interface->name);
-            markTable(&interface->methods);
+            markObject(pvm, (Obj*)interface->name);
+            markTable(pvm, &interface->methods);
             break;
         }
         case OBJ_TASK: {
             struct ObjTask* task = (struct ObjTask*)object;
-            markValue(task->result);
-            if (task->next != NULL) markObject((Obj*)task->next);
+            markValue(pvm, task->result);
+            if (task->next != NULL) markObject(pvm, (Obj*)task->next);
             break;
         }
         case OBJ_INSTANCE: {
             struct ObjInstance* instance = (struct ObjInstance*)object;
-            markObject((Obj*)instance->klass);
-            markTable(&instance->fields);
+            markObject(pvm, (Obj*)instance->klass);
+            markTable(pvm, &instance->fields);
             break;
         }
         case OBJ_BOUND_METHOD: {
             struct ObjBoundMethod* bound = (struct ObjBoundMethod*)object;
-            markValue(bound->receiver);
-            markObject((Obj*)bound->method);
+            markValue(pvm, bound->receiver);
+            markObject(pvm, (Obj*)bound->method);
             break;
         }
         case OBJ_LIST: {
             struct ObjList* list = (struct ObjList*)object;
             for (int i = 0; i < list->count; i++) {
-                markValue(list->items[i]);
+                markValue(pvm, list->items[i]);
             }
             break;
         }
         case OBJ_INTENT: {
             ObjIntent* intent = (ObjIntent*)object;
-            markObject((Obj*)intent->name);
+            markObject(pvm, (Obj*)intent->name);
             for (int i = 0; i < intent->resolverCount; i++) {
-                markObject((Obj*)intent->resolvers[i]);
+                markObject(pvm, (Obj*)intent->resolvers[i]);
             }
             break;
         }
         case OBJ_RESOLVER: {
             ObjResolver* resolver = (ObjResolver*)object;
-            markObject((Obj*)resolver->name);
-            markObject((Obj*)resolver->handler);
+            markObject(pvm, (Obj*)resolver->name);
+            markObject(pvm, (Obj*)resolver->handler);
             break;
         }
         case OBJ_CONTEXT: {
             ObjContext* context = (ObjContext*)object;
-            markObject((Obj*)context->name);
-            markTable(&context->layers);
+            markObject(pvm, (Obj*)context->name);
+            markTable(pvm, &context->layers);
             break;
         }
         case OBJ_LAYER: {
             ObjLayer* layer = (ObjLayer*)object;
-            markObject((Obj*)layer->name);
-            markTable(&layer->methods);
+            markObject(pvm, (Obj*)layer->name);
+            markTable(pvm, &layer->methods);
             break;
         }
         case OBJ_DICTIONARY: {
             struct ObjDictionary* dict = (struct ObjDictionary*)object;
-            markTable(&dict->items);
+            markTable(pvm, &dict->items);
             break;
         }
         case OBJ_TENSOR:
             break;
         case OBJ_ACTOR: {
             ObjActor* actor = (ObjActor*)object;
-            markObject((Obj*)actor->name);
-            markTable(&actor->fields);
+            markObject(pvm, (Obj*)actor->name);
+            markTable(pvm, &actor->fields);
             ObjMessage *msg = actor->mailboxHead;
             while(msg != NULL) {
-                markValue(msg->payload);
-                markValue(msg->sender);
+                markValue(pvm, msg->payload);
+                markValue(pvm, msg->sender);
                 msg = msg->next;
             }
             break;
@@ -274,11 +251,11 @@ static void blackenObject(Obj* object) {
             if (channel->buffer) {
                 for (int i = 0; i < channel->count; i++) {
                     int idx = (channel->head + i) % channel->capacity;
-                    markValue(channel->buffer[idx]);
+                    markValue(pvm, channel->buffer[idx]);
                 }
             }
-            if (channel->waitingReceivers != NULL) markObject((Obj*)channel->waitingReceivers);
-            if (channel->waitingSenders != NULL) markObject((Obj*)channel->waitingSenders);
+            if (channel->waitingReceivers != NULL) markObject(pvm, (Obj*)channel->waitingReceivers);
+            if (channel->waitingSenders != NULL) markObject(pvm, (Obj*)channel->waitingSenders);
             break;
         }
 
@@ -289,34 +266,34 @@ static void blackenObject(Obj* object) {
 
 static void markRoots(VM* pvm) {
     for (Value* slot = pvm->stack; slot < pvm->stackTop; slot++) {
-        markValue(*slot);
+        markValue(pvm, *slot);
     }
     for (int i = 0; i < pvm->frameCount; i++) {
-        markObject((Obj*)pvm->frames[i].closure);
+        markObject(pvm, (Obj*)pvm->frames[i].closure);
     }
     for (ObjUpvalue* upvalue = pvm->openUpvalues; upvalue != NULL; upvalue = upvalue->next) {
-        markObject((Obj*)upvalue);
+        markObject(pvm, (Obj*)upvalue);
     }
-    markTable(&pvm->globals);
-    markObject((Obj*)pvm->initString);
-    markObject((Obj*)pvm->cliArgs);
-    markTable(&pvm->importer.modules);
+    markTable(pvm, &pvm->globals);
+    markObject(pvm, (Obj*)pvm->initString);
+    markObject(pvm, (Obj*)pvm->cliArgs);
+    markTable(pvm, &pvm->importer.modules);
     for (int i = 0; i < pvm->activeContextCount; i++) {
-        markObject((Obj*)pvm->activeContextStack[i]);
+        markObject(pvm, (Obj*)pvm->activeContextStack[i]);
     }
     markSchedulerRoots(pvm);
     markSupervisorRoots(pvm);
-    markCompilerRoots();
+    markCompilerRoots(pvm);
 }
 
 static void traceReferences(VM* pvm) {
     while (pvm->grayCount > 0) {
         Obj* object = pvm->grayStack[--pvm->grayCount];
-        if (object != NULL) blackenObject(object);
+        if (object != NULL) blackenObject(pvm, object);
     }
 }
 
-static void freeObject(Obj* object) {
+static void freeObject(VM* pvm, Obj* object) {
 
 #ifdef DEBUG_LOG_GC
     printf("%p free ", (void*)object);
@@ -327,20 +304,20 @@ static void freeObject(Obj* object) {
     switch (object->type) {
         case OBJ_STRING: {
             ObjString* string = (ObjString*)object;
-            reallocate(object, sizeof(ObjString) + string->length + 1, 0);
+            reallocate(pvm, object, sizeof(ObjString) + string->length + 1, 0);
             break;
         }
         case OBJ_FUNCTION: {
             ObjFunction* function = (ObjFunction*)object;
             if (function->cache != NULL) {
-                reallocate(function->cache, sizeof(GICEntry) * function->chunk.count, 0);
+                reallocate(pvm, function->cache, sizeof(GICEntry) * function->chunk.count, 0);
             }
             freeChunk(&function->chunk);
-            FREE(ObjFunction, object);
+            FREE(pvm, ObjFunction, object);
             break;
         }
         case OBJ_NATIVE: {
-            FREE(ObjNative, object);
+            FREE(pvm, ObjNative, object);
             break;
         }
         case OBJ_FOREIGN: {
@@ -349,95 +326,95 @@ static void freeObject(Obj* object) {
                 foreign->finalizer(foreign->library);
                 foreign->library = NULL;
             }
-            FREE(ObjForeign, object);
+            FREE(pvm, ObjForeign, object);
             break;
         }
         case OBJ_MODULE: {
             ObjModule* module = (ObjModule*)object;
             freeTable(&module->exports);
-            FREE(ObjModule, object);
+            FREE(pvm, ObjModule, object);
             break;
         }
         case OBJ_CLOSURE: {
             ObjClosure* closure = (ObjClosure*)object;
             if (closure->upvalues != NULL && closure->upvalueCount > 0) {
-                FREE_ARRAY(ObjUpvalue*, closure->upvalues, closure->upvalueCount);
+                FREE_ARRAY(pvm, ObjUpvalue*, closure->upvalues, closure->upvalueCount);
             }
-            FREE(ObjClosure, object);
+            FREE(pvm, ObjClosure, object);
             break;
         }
         case OBJ_UPVALUE:
-            FREE(ObjUpvalue, object);
+            FREE(pvm, ObjUpvalue, object);
             break;
         case OBJ_CLASS: {
             struct ObjClass* klass = (struct ObjClass*)object;
             freeTable(&klass->methods);
             if (klass->interfaces != NULL) {
-                FREE_ARRAY(Value, klass->interfaces, klass->interfaceCount);
+                FREE_ARRAY(pvm, Value, klass->interfaces, klass->interfaceCount);
             }
-            FREE(struct ObjClass, object);
+            FREE(pvm, struct ObjClass, object);
             break;
         }
         case OBJ_INTERFACE: {
             ObjInterface* interface = (ObjInterface*)object;
             freeTable(&interface->methods);
-            FREE(ObjInterface, object);
+            FREE(pvm, ObjInterface, object);
             break;
         }
         case OBJ_INSTANCE: {
             struct ObjInstance* instance = (struct ObjInstance*)object;
             freeTable(&instance->fields);
-            FREE(struct ObjInstance, object);
+            FREE(pvm, struct ObjInstance, object);
             break;
         }
         case OBJ_BOUND_METHOD:
-            FREE(struct ObjBoundMethod, object);
+            FREE(pvm, struct ObjBoundMethod, object);
             break;
         case OBJ_LIST: {
             struct ObjList* list = (struct ObjList*)object;
-            FREE_ARRAY(Value, list->items, list->capacity);
-            FREE(struct ObjList, object);
+            FREE_ARRAY(pvm, Value, list->items, list->capacity);
+            FREE(pvm, struct ObjList, object);
             break;
         }
         case OBJ_DICTIONARY: {
             struct ObjDictionary* dict = (struct ObjDictionary*)object;
             freeTable(&dict->items);
-            FREE(struct ObjDictionary, object);
+            FREE(pvm, struct ObjDictionary, object);
             break;
         }
         case OBJ_CONTEXT: {
             ObjContext* context = (ObjContext*)object;
             freeTable(&context->layers);
-            FREE(ObjContext, object);
+            FREE(pvm, ObjContext, object);
             break;
         }
         case OBJ_LAYER: {
             ObjLayer* layer = (ObjLayer*)object;
             freeTable(&layer->methods);
-            FREE(ObjLayer, object);
+            FREE(pvm, ObjLayer, object);
             break;
         }
         case OBJ_INTENT: {
             ObjIntent* intent = (ObjIntent*)object;
             if (intent->resolvers) {
-                FREE_ARRAY(ObjClosure*, intent->resolvers, intent->resolverCapacity);
+                FREE_ARRAY(pvm, ObjClosure*, intent->resolvers, intent->resolverCapacity);
             }
-            FREE(ObjIntent, object);
+            FREE(pvm, ObjIntent, object);
             break;
         }
         case OBJ_RESOLVER: {
-            FREE(ObjResolver, object);
+            FREE(pvm, ObjResolver, object);
             break;
         }
         case OBJ_TENSOR: {
             ObjTensor* tensor = (ObjTensor*)object;
-            FREE_ARRAY(int, tensor->dims, tensor->dimCount);
-            FREE_ARRAY(double, tensor->data, tensor->size);
-            FREE(ObjTensor, object);
+            FREE_ARRAY(pvm, int, tensor->dims, tensor->dimCount);
+            FREE_ARRAY(pvm, double, tensor->data, tensor->size);
+            FREE(pvm, ObjTensor, object);
             break;
         }
         case OBJ_TASK: {
-            FREE(struct ObjTask, object);
+            FREE(pvm, struct ObjTask, object);
             break;
         }
         case OBJ_ACTOR: {
@@ -449,19 +426,19 @@ static void freeObject(Obj* object) {
                 free(msg);
                 msg = next;
             }
-            FREE(ObjActor, object);
+            FREE(pvm, ObjActor, object);
             break;
         }
         case OBJ_CHANNEL: {
             ObjChannel* channel = (ObjChannel*)object;
             if (channel->buffer) {
-                FREE_ARRAY(Value, channel->buffer, channel->capacity);
+                FREE_ARRAY(pvm, Value, channel->buffer, channel->capacity);
             }
-            FREE(ObjChannel, object);
+            FREE(pvm, ObjChannel, object);
             break;
         }
         default:
-            FREE(Obj, object); // Fallback
+            FREE(pvm, Obj, object); // Fallback
             break;
     }
 }
@@ -482,16 +459,14 @@ static void sweep(VM* pvm) {
             } else {
                 pvm->objects = object;
             }
-            freeObject(unreached);
+            freeObject(pvm, unreached);
         }
     }
 }
 
 void collectGarbage(VM* pvm) {
-    if (pvm == NULL || gcInProgress) return;
-    gcInProgress = true;
-    VM* previousActive = activeVM;
-    activeVM = pvm;
+    if (pvm == NULL || pvm->gcInProgress) return;
+    pvm->gcInProgress = true;
 
     if (pvm->metrics.profileMode) {
         pvm->metrics.gcCycles++;
@@ -526,8 +501,7 @@ void collectGarbage(VM* pvm) {
     printf("   collected %zu bytes (from %zu to %zu) next at %zu\n",
            before - pvm->bytesAllocated, before, pvm->bytesAllocated, pvm->nextGC);
 #endif
-    activeVM = previousActive;
-    gcInProgress = false;
+    pvm->gcInProgress = false;
 }
 
 void freeObjects(VM* pvm) {
@@ -535,7 +509,7 @@ void freeObjects(VM* pvm) {
     Obj* object = pvm->objects;
     while (object != NULL) {
         Obj* next = object->next;
-        freeObject(object);
+        freeObject(pvm, object);
         object = next;
     }
 

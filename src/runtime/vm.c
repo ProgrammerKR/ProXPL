@@ -352,7 +352,7 @@ static void concatenate(VM* pvm) {
   ObjString* a = AS_STRING(peek(pvm, 1));
 
   int length = a->length + b->length;
-  char* chars = ALLOCATE(char, length + 1);
+  char* chars = ALLOCATE(pvm, char, length + 1);
   memcpy(chars, a->chars, a->length);
   memcpy(chars + a->length, b->chars, b->length);
   chars[length] = '\0';
@@ -658,7 +658,7 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       PUSH(OBJ_VAL(list)); 
       if (count > 0) {
           STORE_FRAME();
-          list->items = ALLOCATE(Value, count);
+          list->items = ALLOCATE(pvm, Value, count);
           LOAD_FRAME();
           list->capacity = count;
           list->count = count;
@@ -921,7 +921,7 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       if (func->cache == NULL) {
           STORE_FRAME();
           size_t cacheSize = sizeof(GICEntry) * (size_t)func->chunk.count;
-          func->cache = reallocate(NULL, 0, cacheSize);
+          func->cache = reallocate(pvm, NULL, 0, cacheSize);
           memset(func->cache, 0, cacheSize);
           LOAD_FRAME();
       }
@@ -1854,7 +1854,7 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       }
       ObjClass* klass = AS_CLASS(classVal);
       STORE_FRAME();
-      klass->interfaces = GROW_ARRAY(Value, klass->interfaces, klass->interfaceCount, klass->interfaceCount + 1);
+      klass->interfaces = GROW_ARRAY(pvm, Value, klass->interfaces, klass->interfaceCount, klass->interfaceCount + 1);
       klass->interfaces[klass->interfaceCount++] = interfaceVal;
       stackTop--;
       DISPATCH();

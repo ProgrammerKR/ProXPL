@@ -26,8 +26,8 @@ void initTable(Table *table) {
 }
 
 void freeTable(Table *table) {
-  FREE_ARRAY(Entry, table->entries, table->capacity);
-  FREE_ARRAY(uint8_t, table->ctrl, table->capacity);
+  FREE_ARRAY(&vm, Entry, table->entries, table->capacity);
+  FREE_ARRAY(&vm, uint8_t, table->ctrl, table->capacity);
   initTable(table);
 }
 
@@ -52,8 +52,8 @@ static Entry *findEntry(Entry *entries, uint8_t *ctrl, int capacity, ObjString *
 }
 
 static void adjustCapacity(Table *table, int capacity) {
-  Entry *entries = ALLOCATE(Entry, capacity);
-  uint8_t *ctrl = ALLOCATE(uint8_t, capacity);
+  Entry *entries = ALLOCATE(&vm, Entry, capacity);
+  uint8_t *ctrl = ALLOCATE(&vm, uint8_t, capacity);
   for (int i = 0; i < capacity; i++) {
     entries[i].key = NULL;
     entries[i].value = NULL_VAL;
@@ -72,8 +72,8 @@ static void adjustCapacity(Table *table, int capacity) {
     table->count++;
   }
 
-  FREE_ARRAY(Entry, table->entries, table->capacity);
-  FREE_ARRAY(uint8_t, table->ctrl, table->capacity);
+  FREE_ARRAY(&vm, Entry, table->entries, table->capacity);
+  FREE_ARRAY(&vm, uint8_t, table->ctrl, table->capacity);
   table->entries = entries;
   table->ctrl = ctrl;
   table->capacity = capacity;
@@ -154,11 +154,11 @@ ObjString *tableFindString(Table *table, const char *chars, int length, uint32_t
   }
 }
 
-void markTable(Table *table) {
+void markTable(struct VM *pvm, Table *table) {
   for (int i = 0; i < table->capacity; i++) {
     Entry *entry = &table->entries[i];
-    markObject((Obj *)entry->key);
-    markValue(entry->value);
+    markObject(pvm, (Obj *)entry->key);
+    markValue(pvm, entry->value);
   }
 }
 

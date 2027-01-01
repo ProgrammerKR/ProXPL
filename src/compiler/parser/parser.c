@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+// AST allocation is GC-accounted to the global VM (see gc.h ownership rules).
+extern VM vm;
+
 // Forward declarations of parsing functions
 static Stmt *declaration(Parser *p);
 static Stmt *statement(Parser *p);
@@ -2370,7 +2373,7 @@ static Stmt *tensorDecl(Parser *p) {
         if (dimCount + 1 > dimCap) {
             int oldCap = dimCap;
             dimCap = GROW_CAPACITY(oldCap);
-            dims = GROW_ARRAY(int, dims, oldCap, dimCap);
+            dims = GROW_ARRAY(&vm, int, dims, oldCap, dimCap);
         }
         dims[dimCount++] = dim;
         
@@ -2396,7 +2399,7 @@ static Stmt *tensorDecl(Parser *p) {
     consume(p, TOKEN_SEMICOLON, "Expect ';'.");
     
     Stmt *stmt = createTensorDeclStmt(name, dataType, dims, dimCount, initializer, line, 0);
-    FREE_ARRAY(int, dims, dimCap);
+    FREE_ARRAY(&vm, int, dims, dimCap);
     free(dataType);
     free(name);
     return stmt;

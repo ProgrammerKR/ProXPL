@@ -147,9 +147,8 @@ static ObjTask* deque_steal(WorkerDeque* deque) {
 static ObjTask* currentTask = NULL;
 
 void markSchedulerRoots(VM* pvm) {
-    (void)pvm; /* markings route through the GC's active VM (gc.c) */
     if (currentTask != NULL) {
-        markObject((Obj*)currentTask);
+        markObject(pvm, (Obj*)currentTask);
     }
     int count = atomic_load(&worker_count);
     if (count > MAX_WORKERS) count = MAX_WORKERS;
@@ -159,7 +158,7 @@ void markSchedulerRoots(VM* pvm) {
         for (size_t idx = t; idx < b; idx++) {
             ObjTask* task = atomic_load_explicit(&workers[i].buffer[idx % DEQUE_CAPACITY], memory_order_relaxed);
             if (task != NULL) {
-                markObject((Obj*)task);
+                markObject(pvm, (Obj*)task);
             }
         }
     }

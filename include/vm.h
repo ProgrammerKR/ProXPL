@@ -43,6 +43,7 @@ struct VM {
   Obj** grayStack;
   size_t bytesAllocated;
   size_t nextGC;
+  bool gcInProgress; // collectGarbage re-entrancy guard (per-VM, issue #39)
 
   const char* source;
   
