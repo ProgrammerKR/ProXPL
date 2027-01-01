@@ -1078,6 +1078,30 @@ static Stmt *actorDecl(Parser *p) {
 // so members read as Name.A (statics already work on classes)
 // and compare/switch as plain integers. Members without an
 // explicit value auto-increment from the last assigned value.
+// If `expr` is an integer literal, optionally negated and/or
+// parenthesized (e.g. `-5`, `-(5)`, `--5`), store its value
+// and return true. Used to resume enum auto-numbering after
+// an explicit member value.
+static bool enumLiteralInt(Expr *expr, long long *out) {
+    if (expr == NULL) return false;
+    if (expr->type == EXPR_GROUPING) {
+        return enumLiteralInt(expr->as.grouping.expression, out);
+    }
+    if (expr->type == EXPR_LITERAL && IS_NUMBER(expr->as.literal.value)) {
+        *out = (long long)AS_NUMBER(expr->as.literal.value);
+        return true;
+    }
+    if (expr->type == EXPR_UNARY && expr->as.unary.operator != NULL &&
+        strcmp(expr->as.unary.operator, "-") == 0) {
+        long long inner;
+        if (enumLiteralInt(expr->as.unary.right, &inner)) {
+            *out = -inner;
+            return true;
+        }
+    }
+    return false;
+}
+
 static Stmt *enumDecl(Parser *p) {
     Token nameToken = consume(p, TOKEN_IDENTIFIER, "Expect enum name.");
     char *name = tokenToString(nameToken);
@@ -1097,9 +1121,9 @@ static Stmt *enumDecl(Parser *p) {
         Expr *value = NULL;
         if (match(p, 1, TOKEN_EQUAL)) {
             value = expression(p);
-            if (value && value->type == EXPR_LITERAL &&
-                IS_NUMBER(value->as.literal.value)) {
-                nextValue = (long long)AS_NUMBER(value->as.literal.value) + 1;
+            long long explicitValue;
+            if (enumLiteralInt(value, &explicitValue)) {
+                nextValue = explicitValue + 1;
             }
         } else {
             value = createLiteralExpr(NUMBER_VAL((double)nextValue), memberToken.line, 0);

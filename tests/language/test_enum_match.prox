@@ -140,4 +140,16 @@ match (12345) {
 }
 assertEq(untouched, "before", "unmatched match without wildcard does nothing");
 
+
+// Negative explicit enum values resume auto-numbering at value+1.
+enum Err { None = -1, Unknown, Fatal = -100, Retry }
+assertEq(Err.None, -1, "negative explicit enum value");
+assertEq(Err.Unknown, 0, "auto-numbering resumes at explicit value + 1");
+assertEq(Err.Fatal, -100, "second negative explicit enum value");
+assertEq(Err.Retry, -99, "auto-numbering resumes after second negative");
+
+enum G { A = -(5), B }
+assertEq(G.A, -5, "parenthesized negative enum value");
+assertEq(G.B, -4, "auto-numbering resumes after parenthesized negative");
+
 print("ALL ENUM/MATCH TESTS PASSED");
