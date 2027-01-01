@@ -259,4 +259,59 @@ class Collections {
         }
         return result;
     }
+    
+    // Sum of the numeric elements (non-numbers skipped; 0 for
+    // an empty list). Delegates to the native implementation
+    // (std.native.collections.sum).
+    static func sum(list) {
+        return collections.sum(list);
+    }
+    
+    // Smallest element, or null for an empty list
+    static func min(list) {
+        if (len(list) == 0) {
+            return null;
+        }
+        let best = list[0];
+        for (let i = 1; i < len(list); i = i + 1) {
+            if (list[i] < best) {
+                best = list[i];
+            }
+        }
+        return best;
+    }
+    
+    // Largest element, or null for an empty list
+    static func max(list) {
+        if (len(list) == 0) {
+            return null;
+        }
+        let best = list[0];
+        for (let i = 1; i < len(list); i = i + 1) {
+            if (list[i] > best) {
+                best = list[i];
+            }
+        }
+        return best;
+    }
+    
+    // Pair elements by index, stopping at the shorter list:
+    // zip([1, 2], ["a", "b"]) == [[1, "a"], [2, "b"]]
+    static func zip(a, b) {
+        let result = [];
+        let count = len(a) < len(b) ? len(a) : len(b);
+        for (let i = 0; i < count; i = i + 1) {
+            list_push(result, [a[i], b[i]]);
+        }
+        return result;
+    }
+    
+    // [[index, value], ...] pairs for a list
+    static func enumerate(list) {
+        let result = [];
+        for (let i = 0; i < len(list); i = i + 1) {
+            list_push(result, [i, list[i]]);
+        }
+        return result;
+    }
 }

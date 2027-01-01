@@ -226,7 +226,16 @@ static Value native_col_concat(int argCount, Value* args) {
 
 // ---------- sum(list) ----------
 static Value native_col_sum(int argCount, Value* args) {
-    if (argCount < 1 || !IS_LIST(args[0])) return NUMBER_VAL(0);
+    if (argCount < 1) return NUMBER_VAL(0);
+    if (IS_TENSOR(args[0])) {
+        ObjTensor* tensor = AS_TENSOR(args[0]);
+        double tensorTotal = 0;
+        if (tensor->data != NULL) {
+            for (int i = 0; i < tensor->size; i++) tensorTotal += tensor->data[i];
+        }
+        return NUMBER_VAL(tensorTotal);
+    }
+    if (!IS_LIST(args[0])) return NUMBER_VAL(0);
     ObjList* list = AS_LIST(args[0]);
     double total = 0;
     for (int i = 0; i < list->count; i++) {
