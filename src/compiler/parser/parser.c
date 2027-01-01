@@ -509,6 +509,19 @@ static Stmt *declaration(Parser *p) {
   return statement(p);
 }
 
+// Map a type annotation name to a TypeKind (issue #40). Unknown names
+// keep TYPE_UNKNOWN with the name retained: structural type equality
+// compares such annotation-only types by name.
+static TypeKind annotationTypeKind(const char* name) {
+    if (!name) return TYPE_UNKNOWN;
+    if (strcmp(name, "int") == 0) return TYPE_INT;
+    if (strcmp(name, "float") == 0) return TYPE_FLOAT;
+    if (strcmp(name, "string") == 0) return TYPE_STRING;
+    if (strcmp(name, "bool") == 0) return TYPE_BOOL;
+    if (strcmp(name, "void") == 0) return TYPE_VOID;
+    return TYPE_UNKNOWN;
+}
+
 static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isAbstract, Expr *contextCondition) {
   Token opToken = peek(p);
   char opName[64] = "operator";
@@ -582,9 +595,10 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
     strcpy(opName, "operator-unary");
   }
 
+  char* opReturnName = NULL;
   if (match(p, 1, TOKEN_COLON)) {
     if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
-      advance(p);
+      opReturnName = tokenToString(advance(p));
       if (match(p, 1, TOKEN_LESS)) {
         while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
         match(p, 1, TOKEN_GREATER);
@@ -600,7 +614,14 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
     body = block(p);
   }
 
-  return createFuncDeclStmt(opName, params, body, false, access, isStatic, isAbstract, contextCondition, NULL, NULL, line, 0);
+  {
+    Stmt *stmt = createFuncDeclStmt(opName, params, body, false, access, isStatic, isAbstract, contextCondition, NULL, NULL, line, 0);
+    if (opReturnName) {
+      stmt->as.func_decl.returnType.name = opReturnName;
+      stmt->as.func_decl.returnType.kind = annotationTypeKind(opReturnName);
+    }
+    return stmt;
+  }
 }
 
 static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel access, bool isStatic, bool isAbstract, Expr *contextCondition) {
@@ -660,9 +681,13 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
 
   consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after parameters.");
 
+  // Capture the optional return-type annotation instead of discarding
+  // it (issue #40): the type checker builds the function's signature
+  // from stmt->as.func_decl.returnType for structural checking.
+  char* funcReturnName = NULL;
   if (match(p, 1, TOKEN_COLON)) {
     if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
-      advance(p);
+      funcReturnName = tokenToString(advance(p));
       if (match(p, 1, TOKEN_LESS)) {
         while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
         match(p, 1, TOKEN_GREATER);
@@ -680,6 +705,11 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
   }
 
   Stmt *stmt = createFuncDeclStmt(name, params, body, isAsync, access, isStatic, isAbstract, contextCondition, genericParams, genericBounds, nameToken.line, 0);
+  if (funcReturnName) {
+      // Ownership transfers to the AST node (freed by freeStmt).
+      stmt->as.func_decl.returnType.name = funcReturnName;
+      stmt->as.func_decl.returnType.kind = annotationTypeKind(funcReturnName);
+  }
   free(name);
   return stmt;
 }
@@ -1856,6 +1886,38 @@ static Expr *call(Parser *p) {
   return expr;
 }
 
+// Unescape a double-quoted string literal body (SPEC.md: \n \t \r \" \\ \0).
+// Unknown escapes keep both characters (e.g. "\d" stays backslash+d),
+// preserving regex patterns and Windows paths written with single
+// backslashes. Template literals already unescape separately.
+static char* unescapeStringLiteral(const char* start, int len, int* outLen) {
+    char* out = (char*)malloc((size_t)len + 1);
+    if (!out) { if (outLen) *outLen = 0; return NULL; }
+    int o = 0;
+    for (int i = 0; i < len; i++) {
+        char c = start[i];
+        if (c == '\\' && i + 1 < len) {
+            char e = start[i + 1];
+            switch (e) {
+                case 'n': out[o++] = '\n'; i++; continue;
+                case 't': out[o++] = '\t'; i++; continue;
+                case 'r': out[o++] = '\r'; i++; continue;
+                case '"': out[o++] = '"'; i++; continue;
+                case '\\': out[o++] = '\\'; i++; continue;
+                case '0': out[o++] = '\0'; i++; continue;
+                default:
+                    out[o++] = c;
+                    out[o++] = e;
+                    i++;
+                    continue;
+            }
+        }
+        out[o++] = c;
+    }
+    out[o] = '\0';
+    if (outLen) *outLen = o;
+    return out;
+}
 static Expr *primary(Parser *p) {
   if (match(p, 1, TOKEN_COMPTIME)) {
     consume(p, TOKEN_LEFT_BRACE, "Expect '{' after 'comptime'.");
@@ -1901,13 +1963,17 @@ static Expr *primary(Parser *p) {
 
   if (match(p, 1, TOKEN_STRING)) {
     Token token = previous(p);
-    // Extract string without quotes
+    // Extract string without quotes, processing escape sequences
+    // promised by SPEC.md (newline/tab/CR/quote/backslash/NUL escapes).
+    // Previously the raw bytes were copied verbatim.
+    // raw bytes were copied, so "a\nb" had length 4 and escapes like
+    // \" only worked by accident in the scanner.
     int len = token.length - 2;
-    char *str = (char *)malloc(len + 1);
-    memcpy(str, token.start + 1, len);
-    str[len] = '\0';
+    int unescapedLen = 0;
+    char *str = unescapeStringLiteral(token.start + 1, len, &unescapedLen);
+    if (!str) { parserError(p, "Out of memory in string literal."); return NULL; }
     Expr *expr =
-        createLiteralExpr(OBJ_VAL(copyString(str, len)), token.line, 0);
+        createLiteralExpr(OBJ_VAL(copyString(str, unescapedLen)), token.line, 0);
     free(str);
     return expr;
   }

@@ -18,16 +18,70 @@ static TypeInfo createType(TypeKind kind) {
     return t;
 }
 
-static bool isTypesEqual(TypeInfo t1, TypeInfo t2) {
+// Structural type equality (upstream issue #40).
+//
+// Rules:
+//  - TYPE_UNKNOWN is the dynamic/any type. It is compatible with every
+//    type, so unresolved or inferred-unknown types never poison an
+//    otherwise valid program. Exception: when BOTH unknowns carry a
+//    name (annotation-only types produced by the parser for intents
+//    and annotated returns), the name is the type identity and the
+//    names must match.
+//  - Named nominal types (class/interface/context/layer) compare by
+//    name, as before.
+//  - Function types compare structurally: return types recursively,
+//    and parameter lists when both signatures are known (same arity
+//    and recursively equal parameter types). A missing return type or
+//    missing parameter list means "signature not recorded" (e.g.
+//    lambdas) and is permissive rather than a mismatch -- this keeps
+//    dynamic ProXPL code (higher-order functions, native callbacks)
+//    checking cleanly while catching genuinely incompatible declared
+//    signatures, e.g. assigning a `func() : string` where a
+//    `func() : int` is held.
+//  - Recursion depth is capped; beyond the cap types are treated as
+//    equal (permissive) so pathological annotation nesting in a
+//    hostile AST cannot overflow the C stack here.
+#define TYPE_EQUALITY_MAX_DEPTH 64
+
+static bool isTypesEqualDepth(TypeInfo t1, TypeInfo t2, int depth) {
+    if (depth > TYPE_EQUALITY_MAX_DEPTH) return true;
+
+    if (t1.kind == TYPE_UNKNOWN || t2.kind == TYPE_UNKNOWN) {
+        if (t1.kind == TYPE_UNKNOWN && t2.kind == TYPE_UNKNOWN &&
+            t1.name && t2.name) {
+            return strcmp(t1.name, t2.name) == 0;
+        }
+        return true;
+    }
     if (t1.kind != t2.kind) return false;
+
     // For named nominal types, compare names safely
     if (t1.kind == TYPE_CLASS || t1.kind == TYPE_INTERFACE ||
         t1.kind == TYPE_CONTEXT || t1.kind == TYPE_LAYER) {
         if (t1.name && t2.name) return strcmp(t1.name, t2.name) == 0;
         return t1.name == t2.name;
     }
-    // Deep check for functions could go here
+
+    if (t1.kind == TYPE_FUNCTION) {
+        if (t1.returnType && t2.returnType &&
+            !isTypesEqualDepth(*t1.returnType, *t2.returnType, depth + 1)) {
+            return false;
+        }
+        if (t1.paramTypes && t2.paramTypes) {
+            if (t1.paramCount != t2.paramCount) return false;
+            for (int i = 0; i < t1.paramCount; i++) {
+                if (!isTypesEqualDepth(t1.paramTypes[i], t2.paramTypes[i],
+                                       depth + 1)) {
+                    return false;
+                }
+            }
+        }
+    }
     return true;
+}
+
+static bool isTypesEqual(TypeInfo t1, TypeInfo t2) {
+    return isTypesEqualDepth(t1, t2, 0);
 }
 
 static TypeInfo duplicateType(TypeInfo type) {
@@ -397,27 +451,64 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
 
         case EXPR_CALL: {
              TypeInfo callee = checkExpr(checker, expr->as.call.callee);
-             // Verify args
-             // If callee is FUNCTION, check params
-             // Currently AST might not have function types populated fully.
              ExprList* args = expr->as.call.arguments;
-             if (args) {
-                 for (int i=0; i<args->count; i++) {
-                     freeTypeInfoMembers(checkExpr(checker, args->items[i]));
+             int argCount = args ? args->count : 0;
+
+             // Check argument expressions, retaining their types for
+             // structural argument checking below.
+             TypeInfo* argTypes = NULL;
+             if (argCount > 0) {
+                 argTypes = (TypeInfo*)malloc(sizeof(TypeInfo) * (size_t)argCount);
+                 if (argTypes) {
+                     for (int i = 0; i < argCount; i++) {
+                         argTypes[i] = checkExpr(checker, args->items[i]);
+                     }
                  }
              }
-             
+
              if (callee.kind == TYPE_FUNCTION || callee.kind == TYPE_CLASS) {
                  if (callee.returnType) {
                      result = duplicateType(*callee.returnType); // Deep copy return type
                  } else if (callee.kind == TYPE_CLASS) {
                      result = duplicateType(callee); // Constructor returns class instance
                  }
-                 // TODO: Check argument types against callee.paramTypes
+                 // Structural call checking (issue #40): when the
+                 // callee's signature is recorded, enforce arity
+                 // exactly and parameter types structurally. Unknown
+                 // expected/actual types are permissive (dynamic
+                 // values), and int widens to float, matching the
+                 // existing assignment rules. Classes have no recorded
+                 // parameter list, so constructor calls are only
+                 // arity-checked when a signature exists.
+                 if (callee.paramTypes) {
+                     if (argCount != callee.paramCount) {
+                         error(checker, expr->line, "Wrong number of arguments in call.");
+                     } else if (argTypes) {
+                         for (int i = 0; i < argCount; i++) {
+                             TypeInfo expected = callee.paramTypes[i];
+                             TypeInfo actual = argTypes[i];
+                             if (expected.kind == TYPE_UNKNOWN ||
+                                 actual.kind == TYPE_UNKNOWN) {
+                                 continue;
+                             }
+                             if (!isTypesEqual(expected, actual) &&
+                                 !(expected.kind == TYPE_FLOAT &&
+                                   actual.kind == TYPE_INT)) {
+                                 error(checker, expr->line,
+                                       "Argument type mismatch in call.");
+                                 break;
+                             }
+                         }
+                     }
+                 }
              } else if (callee.kind == TYPE_UNKNOWN) {
-                 // Assume it works
+                 // Dynamic callee (native, higher-order unknown): assume it works
              } else {
                  error(checker, expr->line, "Attempt to call non-function.");
+             }
+             if (argTypes) {
+                 for (int i = 0; i < argCount; i++) freeTypeInfoMembers(argTypes[i]);
+                 free(argTypes);
              }
              freeTypeInfoMembers(callee);
              break;
@@ -574,25 +665,58 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
         }
         
         case STMT_FUNC_DECL: {
+            // Consume a pending method-suppression request (see
+            // TypeChecker.suppressNextFuncDefine). Only the decl the
+            // flag was set for (a class/trait/layer method) is
+            // affected; nested func decls in the body register
+            // normally because the flag clears here.
+             bool suppressDefine = checker->suppressNextFuncDefine;
+             checker->suppressNextFuncDefine = false;
+
             // Function Name
              TypeInfo funcType = createType(TYPE_FUNCTION);
              // Setup signature
              
-             // We need to capture return type if specified or inferred
-             if (stmt->as.func_decl.returnType.kind != TYPE_UNKNOWN) {
+             // Capture the annotated return type when present. The
+             // parser records a bare name for annotations it cannot
+             // map to a kind, so a present name counts as annotation
+             // even when kind is TYPE_UNKNOWN (see isTypesEqual).
+             if (stmt->as.func_decl.returnType.kind != TYPE_UNKNOWN ||
+                 stmt->as.func_decl.returnType.name) {
                  funcType.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
                  if (funcType.returnType) {
                      *funcType.returnType = duplicateType(stmt->as.func_decl.returnType);
                  }
-             } else {
-                 // Will try to infer from body later?
-                 // For recursion, we need to define symbol first.
-                 // Let's assume Void if not specified? Or Unknown.
+             }
+             // Record the parameter signature for structural checking.
+             // Per-parameter annotations are accepted by the parser but
+             // not retained in the AST, so entries are TYPE_UNKNOWN
+             // (permissive); the arity is exact and is what structural
+             // equality and call checking enforce today.
+             if (stmt->as.func_decl.params && stmt->as.func_decl.params->count > 0) {
+                 int paramCount = stmt->as.func_decl.params->count;
+                 funcType.paramTypes = (TypeInfo*)calloc((size_t)paramCount, sizeof(TypeInfo));
+                 if (funcType.paramTypes) {
+                     funcType.paramCount = paramCount;
+                     for (int i = 0; i < paramCount; i++) {
+                         funcType.paramTypes[i] = createType(TYPE_UNKNOWN);
+                     }
+                 }
              }
              
-             // Define function symbol in CURRENT scope (before entering body)
-             defineSymbol(checker, stmt->as.func_decl.name, funcType);
-             freeTypeInfoMembers(funcType);
+             // Define function symbol in CURRENT scope (before entering body),
+             // unless this decl is a method (see suppressDefine above):
+             // methods are not bare symbols at runtime.
+             if (!suppressDefine) {
+                 defineSymbol(checker, stmt->as.func_decl.name, funcType);
+             }
+             // funcType itself is freed after the body check below:
+             // its returnType (if annotated) becomes the context
+             // STMT_RETURN matches against while checking the body.
+             // defineSymbol deep-copies, so the symbol table owns an
+             // independent signature either way.
+             TypeInfo* savedReturnType = checker->currentReturnType;
+             checker->currentReturnType = funcType.returnType;
              
              // Check trait bounds for generic parameters
              if (stmt->as.func_decl.genericBounds) {
@@ -635,6 +759,9 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                  }
              }
 
+             checker->currentReturnType = savedReturnType;
+             freeTypeInfoMembers(funcType);
+
              endScope(checker);
              break;
         }
@@ -667,9 +794,12 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             StmtList* methods = stmt->as.class_decl.methods;
             if (methods) {
                 // Technically should enter class scope or handle 'this'
-                // For now, just check method bodies
+                // For now, just check method bodies. Methods must not
+                // register as bare symbols (see suppressNextFuncDefine).
                 for (int i=0; i < methods->count; i++) {
+                     checker->suppressNextFuncDefine = true;
                      checkStmt(checker, methods->items[i]);
+                     checker->suppressNextFuncDefine = false;
                 }
             }
             
@@ -727,7 +857,9 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             StmtList* methods = stmt->as.trait_decl.methods;
             if (methods) {
                 for (int i=0; i < methods->count; i++) {
+                     checker->suppressNextFuncDefine = true;
                      checkStmt(checker, methods->items[i]);
+                     checker->suppressNextFuncDefine = false;
                 }
             }
             break;
@@ -787,8 +919,32 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             } else {
                 retType = createType(TYPE_VOID);
             }
+            // Match against the enclosing function's declared return
+            // type. No annotation (NULL context) or a dynamic/unknown
+            // returned value is permissive. (This was the long-standing
+            // TODO here; wiring checkTypes into execution made the gap
+            // observable -- `func f() : int { return "s"; }` previously
+            // executed unchecked.)
+            //
+            // Numeric leniency: INT and FLOAT are interchangeable here.
+            // The runtime has a single number type (double) and this
+            // checker types every numeric literal FLOAT ("always FLOAT
+            // to match VM" in EXPR_LITERAL), so strict matching would
+            // reject `func f() : int { return 1; }`. Tightening literal
+            // typing (integral literals as INT) is a separate,
+            // corpus-wide decision; until then, returns check kinds
+            // structurally but treat the numeric kinds as one type.
+            if (checker->currentReturnType != NULL &&
+                retType.kind != TYPE_UNKNOWN) {
+                TypeInfo expected = *checker->currentReturnType;
+                bool numericPair =
+                    (expected.kind == TYPE_INT || expected.kind == TYPE_FLOAT) &&
+                    (retType.kind == TYPE_INT || retType.kind == TYPE_FLOAT);
+                if (!numericPair && !isTypesEqual(expected, retType)) {
+                    error(checker, stmt->line, "Return type mismatch in return statement.");
+                }
+            }
             freeTypeInfoMembers(retType);
-            // TODO: Match validity against current function return type
             break;
         }
 
@@ -962,7 +1118,9 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             StmtList* methods = stmt->as.layer_decl.methods;
             if (methods) {
                 for(int i = 0; i < methods->count; i++) {
+                     checker->suppressNextFuncDefine = true;
                      checkStmt(checker, methods->items[i]);
+                     checker->suppressNextFuncDefine = false;
                 }
             }
             endScope(checker);
@@ -979,6 +1137,8 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
 void initTypeChecker(TypeChecker *checker) {
     checker->errorCount = 0;
     checker->currentScope = NULL;
+    checker->suppressNextFuncDefine = false;
+    checker->currentReturnType = NULL;
     beginScope(checker); // Global Scope
     
     // Define Builtins

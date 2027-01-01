@@ -307,10 +307,48 @@ static void number(bool canAssign) {
   emitConstant(NUMBER_VAL(value));
 }
 
+
+// Unescape a double-quoted string literal body (SPEC.md: \n \t \r \" \\ \0).
+// Unknown escapes keep both characters (e.g. "\d" stays backslash+d),
+// preserving regex patterns and Windows paths written with single
+// backslashes. Template literals already unescape separately.
+static char* unescapeStringLiteral(const char* start, int len, int* outLen) {
+    char* out = (char*)malloc((size_t)len + 1);
+    if (!out) { if (outLen) *outLen = 0; return NULL; }
+    int o = 0;
+    for (int i = 0; i < len; i++) {
+        char c = start[i];
+        if (c == '\\' && i + 1 < len) {
+            char e = start[i + 1];
+            switch (e) {
+                case 'n': out[o++] = '\n'; i++; continue;
+                case 't': out[o++] = '\t'; i++; continue;
+                case 'r': out[o++] = '\r'; i++; continue;
+                case '"': out[o++] = '"'; i++; continue;
+                case '\\': out[o++] = '\\'; i++; continue;
+                case '0': out[o++] = '\0'; i++; continue;
+                default:
+                    out[o++] = c;
+                    out[o++] = e;
+                    i++;
+                    continue;
+            }
+        }
+        out[o++] = c;
+    }
+    out[o] = '\0';
+    if (outLen) *outLen = o;
+    return out;
+}
+
 static void string(bool canAssign) {
   (void)canAssign;
   int len = compParser.previous.length >= 2 ? compParser.previous.length - 2 : 0;
-  emitConstant(OBJ_VAL(copyString(compParser.previous.start + 1, len)));
+  int unescapedLen = 0;
+  char* str = unescapeStringLiteral(compParser.previous.start + 1, len, &unescapedLen);
+  if (!str) { emitConstant(OBJ_VAL(copyString("", 0))); return; }
+  emitConstant(OBJ_VAL(copyString(str, unescapedLen)));
+  free(str);
 }
 
 static void unary(bool canAssign) {
