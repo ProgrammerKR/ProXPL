@@ -323,11 +323,15 @@ bool actorDispatch(VM* pVM, bool isRequest) {
     }
   }
 
-  // 2) Typed generic handler for non-string payloads:
-  //    receive$type:<typename> (1 param).
-  if (!IS_STRING(message)) {
+  // 2) Typed generic handler: receive$type:<typename> (1 param).
+  //    Checked for every payload type (typename is "string" for
+  //    string payloads) once no named handler matched the tag,
+  //    so receive(msg: string) fires for payloads that are not
+  //    named tags instead of being shadowed by tag dispatch.
+  {
+    const char* typeName = actorPayloadTypeName(message);
     char nameBuf[512];
-    snprintf(nameBuf, sizeof(nameBuf), "receive$type:%s", tag);
+    snprintf(nameBuf, sizeof(nameBuf), "receive$type:%s", typeName);
     ObjString* nameStr = copyString(nameBuf, (int)strlen(nameBuf));
     Value method;
     if (actorFindMethod(klass, nameStr, &method)) {
