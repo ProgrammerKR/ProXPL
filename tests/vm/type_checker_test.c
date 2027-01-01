@@ -220,6 +220,30 @@ int main(void) {
                  "func f(n) { return f(); } let x = f(1);",
                  true);
 
+    /* Parameter annotations are recorded and enforced (issue #40
+     * follow-up): wrong argument kinds are rejected, int widens to
+     * float parameters, `any` stays permissive, and annotated
+     * parameters carry their type into the body. Builtin arity is
+     * enforced too. */
+    expectErrors("annotated string param rejects int argument",
+                 "func greet(name: string) { return name; } let x = greet(42);",
+                 true);
+    expectErrors("annotated float param accepts int argument (widening)",
+                 "func f(x: float) { return x; } let y = f(3);",
+                 false);
+    expectErrors("any param accepts any argument",
+                 "func f(x: any) { return 1; } let y = f(\"s\");",
+                 false);
+    expectErrors("annotated param type applies in body (assignment)",
+                 "func f(x: int) { x = \"s\"; return x; } let y = f(1);",
+                 true);
+    expectErrors("builtin len() with no arguments is rejected",
+                 "let y = len();",
+                 true);
+    expectErrors("builtin clock(1) is rejected",
+                 "let t = clock(1);",
+                 true);
+
     /* interpretAST wiring: ill-typed programs are refused before
      * execution, well-typed ones run. The OP_USE module pipeline
      * shares the same check step; it is covered by the script suite

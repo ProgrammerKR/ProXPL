@@ -575,20 +575,29 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
   consume(p, TOKEN_LEFT_PAREN, "Expect '(' after operator symbol.");
 
   StringList *params = createStringList();
+  StringList *paramTypes = createStringList();
   if (!check(p, TOKEN_RIGHT_PAREN)) {
     do {
       Token param = consume(p, TOKEN_IDENTIFIER, "Expect parameter name.");
       char *paramName = tokenToString(param);
       appendString(params, paramName);
       free(paramName);
-      if (match(p, 1, TOKEN_COLON)) {
-        if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
-          advance(p);
-          if (match(p, 1, TOKEN_LESS)) {
-            while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
-            match(p, 1, TOKEN_GREATER);
+      // Record the annotation name in the parallel paramTypes list
+      // ("" when unannotated) instead of discarding it, so the type
+      // checker builds the real signature (issue #40 follow-up).
+      {
+        char *ptype = NULL;
+        if (match(p, 1, TOKEN_COLON)) {
+          if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
+            ptype = tokenToString(advance(p));
+            if (match(p, 1, TOKEN_LESS)) {
+              while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
+              match(p, 1, TOKEN_GREATER);
+            }
           }
         }
+        appendString(paramTypes, ptype ? ptype : "");
+        free(ptype);
       }
     } while (match(p, 1, TOKEN_COMMA));
   }
@@ -619,6 +628,7 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
 
   {
     Stmt *stmt = createFuncDeclStmt(opName, params, body, false, access, isStatic, isAbstract, contextCondition, NULL, NULL, line, 0);
+    stmt->as.func_decl.paramTypes = paramTypes;
     if (opReturnName) {
       stmt->as.func_decl.returnType.name = opReturnName;
       stmt->as.func_decl.returnType.kind = annotationTypeKind(opReturnName);
@@ -664,20 +674,29 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
   consume(p, TOKEN_LEFT_PAREN, "Expect '(' after name.");
 
   StringList *params = createStringList();
+  StringList *paramTypes = createStringList();
   if (!check(p, TOKEN_RIGHT_PAREN)) {
     do {
       Token param = consume(p, TOKEN_IDENTIFIER, "Expect parameter name.");
       char *paramName = tokenToString(param);
       appendString(params, paramName);
       free(paramName);
-      if (match(p, 1, TOKEN_COLON)) {
-        if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
-          advance(p);
-          if (match(p, 1, TOKEN_LESS)) {
-            while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
-            match(p, 1, TOKEN_GREATER);
+      // Record the annotation name in the parallel paramTypes list
+      // ("" when unannotated) instead of discarding it, so the type
+      // checker builds the real signature (issue #40 follow-up).
+      {
+        char *ptype = NULL;
+        if (match(p, 1, TOKEN_COLON)) {
+          if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
+            ptype = tokenToString(advance(p));
+            if (match(p, 1, TOKEN_LESS)) {
+              while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
+              match(p, 1, TOKEN_GREATER);
+            }
           }
         }
+        appendString(paramTypes, ptype ? ptype : "");
+        free(ptype);
       }
     } while (match(p, 1, TOKEN_COMMA));
   }
@@ -711,6 +730,7 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
   }
 
   Stmt *stmt = createFuncDeclStmt(name, params, body, isAsync, access, isStatic, isAbstract, contextCondition, genericParams, genericBounds, nameToken.line, 0);
+  stmt->as.func_decl.paramTypes = paramTypes;
   if (funcReturnName) {
       // Ownership transfers to the AST node (freed by freeStmt).
       stmt->as.func_decl.returnType.name = funcReturnName;

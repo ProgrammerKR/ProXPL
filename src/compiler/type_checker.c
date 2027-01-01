@@ -18,6 +18,27 @@ static TypeInfo createType(TypeKind kind) {
     return t;
 }
 
+// Map a parameter annotation name to a TypeInfo, mirroring the
+// parser's annotationTypeKind set for returns. `any` and unknown
+// (nominal) names become UNKNOWN — nameless for `any` so it stays
+// fully permissive, named otherwise so structural equality can
+// tell two different nominal annotations apart. Nominal class
+// enforcement at call sites is future work (see index.md).
+static TypeInfo paramAnnotationType(const char* name) {
+    if (strcmp(name, "int") == 0) return createType(TYPE_INT);
+    if (strcmp(name, "float") == 0) return createType(TYPE_FLOAT);
+    if (strcmp(name, "string") == 0) return createType(TYPE_STRING);
+    if (strcmp(name, "bool") == 0) return createType(TYPE_BOOL);
+    if (strcmp(name, "void") == 0) return createType(TYPE_VOID);
+    if (strcmp(name, "func") == 0 || strcmp(name, "function") == 0) {
+        return createType(TYPE_FUNCTION);
+    }
+    if (strcmp(name, "any") == 0) return createType(TYPE_UNKNOWN);
+    TypeInfo t = createType(TYPE_UNKNOWN);
+    t.name = strdup(name);
+    return t;
+}
+
 // Structural type equality (upstream issue #40).
 //
 // Rules:
@@ -714,10 +735,10 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                  }
              }
              // Record the parameter signature for structural checking.
-             // Per-parameter annotations are accepted by the parser but
-             // not retained in the AST, so entries are TYPE_UNKNOWN
-             // (permissive); the arity is exact and is what structural
-             // equality and call checking enforce today.
+             // Per-parameter annotations are retained by the parser in
+             // the parallel paramTypes list ("" when unannotated);
+             // annotated parameters get their real kind, the rest stay
+             // TYPE_UNKNOWN (permissive). Arity is always exact.
              {
                  // Always record the array (even for zero params) so
                  // EXPR_CALL can enforce exact arity for every
@@ -726,8 +747,14 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                  funcType.paramTypes = (TypeInfo*)calloc((size_t)(paramCount > 0 ? paramCount : 1), sizeof(TypeInfo));
                  if (funcType.paramTypes) {
                      funcType.paramCount = paramCount;
+                     StringList* ptypes = stmt->as.func_decl.paramTypes;
                      for (int i = 0; i < paramCount; i++) {
-                         funcType.paramTypes[i] = createType(TYPE_UNKNOWN);
+                         if (ptypes && i < ptypes->count &&
+                             ptypes->items[i] && ptypes->items[i][0] != '\0') {
+                             funcType.paramTypes[i] = paramAnnotationType(ptypes->items[i]);
+                         } else {
+                             funcType.paramTypes[i] = createType(TYPE_UNKNOWN);
+                         }
                      }
                  }
              }
@@ -770,12 +797,14 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
              // Enter Body Scope
              beginScope(checker);
              
-             // Define Parameters
+             // Define Parameters with their annotated types (when
+             // recorded), so body checking sees parameter types too.
              if (stmt->as.func_decl.params) {
                  StringList* params = stmt->as.func_decl.params;
                  for (int i=0; i < params->count; i++) {
-                     // Params are unknown/dynamic for now as Parser doesn't have types
-                     defineSymbol(checker, params->items[i], createType(TYPE_UNKNOWN));
+                     TypeInfo pt = (funcType.paramTypes && i < funcType.paramCount)
+                         ? funcType.paramTypes[i] : createType(TYPE_UNKNOWN);
+                     defineSymbol(checker, params->items[i], pt);
                  }
              }
              
