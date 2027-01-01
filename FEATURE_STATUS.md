@@ -1,6 +1,6 @@
 # ProXPL Feature Status & Implementation Matrix
 
-**Version**: v1.6.5 (Hardened Core)  
+**Version**: v1.7.0 (Verified Core)  
 **Last Updated**: 2026-12-11  
 **Status**: Active Living Specification
 
@@ -96,7 +96,8 @@ This document provides a transparent and authoritative audit of all language fea
 
 ## 🗺️ Roadmap Target Alignments
 
-- **v1.6.5** (Current - Hardened Core): Repository-wide compiler/VM/GC/stdlib hardening, unified version reporting, documentation refresh, and 54/54 CTest suite passing.
+- **v1.7.0** (Current - Verified Core): Bytecode verifier, wired static type checking with spelling-aware numeric literals, per-VM garbage collection (issue #39), FFI full-width returns, IR scope fixes, and CMake builds without LLVM.
+- **v1.6.5** (Previous - Hardened Core): Repository-wide compiler/VM/GC/stdlib hardening, unified version reporting, documentation refresh, and 54/54 CTest suite passing.
 - **v1.7.0** (Q4 2026): LSP v2 (full semantic tokens & diagnostics), PRM Central Registry MVP, Macro system.
 - **v1.9.0** (2027): Chrono-native GC runtime, Distributed node networking, LLVM AOT production release.
 - **v2.0.0** (2028): Self-hosting compiler, JIT compiler, complete effect system.

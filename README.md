@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![ProXPL CI](https://github.com/ProgrammerKR/ProXPL/actions/workflows/build.yml/badge.svg)](https://github.com/ProgrammerKR/ProXPL/actions/workflows/build.yml)
 [![Tests](https://img.shields.io/badge/tests-54%20passing-blue.svg)](tests/CMakeLists.txt)
-[![Version](https://img.shields.io/badge/version-1.6.5-green.svg)](https://github.com/ProgrammerKR/ProXPL/releases)
+[![Version](https://img.shields.io/badge/version-1.7.0-green.svg)](https://github.com/ProgrammerKR/ProXPL/releases)
 [![PRM Registry](https://img.shields.io/badge/PRM-Registry%20v1.0-orange.svg)](registry/REGISTRY_SPEC.md)
 [![Platform](https://img.shields.io/badge/platform-win%20%7C%20linux%20%7C%20macos-lightgrey.svg)]()
 
@@ -617,16 +617,30 @@ See [BENCHMARKS.md](BENCHMARKS.md) for detailed performance comparisons.
   - **LSP v2**: Semantic tokens, code actions, rename, and references. ✅
   - **Compile-Time Evaluation**: `comptime` function and expression evaluation. ✅
 
-- **v1.6.5 (Current - Hardened Core)**:
+- **v1.7.0 (Current - Verified Core)**:
+  - **Bytecode Verifier**: Decode + CFG dataflow verification of every loaded chunk (opcode legality, bounds, jump alignment, stack-depth consistency) with a `PROXPL_NO_VERIFY=1` escape hatch. ✅
+  - **Wired Static Typing**: `checkTypes` now runs in the CLI, `interpretAST`, and module imports; numeric literals are typed INT/FLOAT by spelling; return annotations are enforced. ✅
+  - **Per-VM Garbage Collection**: Collector state, byte accounting, and root marking are strictly per-VM instance (issue #39), with a two-instance regression test. ✅
+  - **FFI & Native Interop**: Full-width pointer returns by default (`PROXPL_FFI_DOUBLE_RETURN=1` opt-in), shell-free `process.exec_file`/`exec_output`, collections `sort` and O(1) `Queue`, string escape processing, IR scope fixes, and CMake builds without LLVM. ✅
+
+- **v1.6.5 (Previous - Hardened Core)**:
   - **Compiler, VM & GC Hardening**: Comprehensive bug-fix sweep across scanner, parser, type checker, IR/bytecode/LLVM/Wasm backends, NaN-boxed VM execution, and tri-color GC. ✅
   - **Stdlib, FFI & PRM Reliability**: Memory safety, bounds checks, cross-platform path/process handling, and error reporting fixes across native modules and PRM. ✅
   - **Unified Version Reporting**: Centralized `PROXPL_VERSION_STRING` across `proxpl`, `prm`, `version()`, REPL banner, Wasm glue, and package manifests. ✅
   - **Test Infrastructure**: Full 54/54 CTest test suite passing with cross-platform stdin/path guards. ✅
 
 ### Future Roadmap (2026–2028)
-- 📋 **v1.7.0** — ProX Studio Alpha, PRM Registry, Testing Framework, Macros (see [FEATURE_STATUS.md](FEATURE_STATUS.md)).
+- 📋 **v1.8.0** — ProX Studio Alpha, PRM Registry, Testing Framework, Macros (see [FEATURE_STATUS.md](FEATURE_STATUS.md)).
 - 📋 **[v1.9.0](docs/releases/v1.9.0.md)** — Distributed Runtime Scaling, Cross-Compilation, Embedded API, Security Hardening.
 - 🚀 **[v2.0.0](docs/releases/v2.0.0.md)** — Self-Hosting Compiler, JIT Compiler, Effect System, Production Stable.
+
+## 📝 Recent Changes (v1.7.0)
+
+- **Bytecode Verifier & Stack Hardening**: Every chunk is verified before execution; VM push/pop failures are recoverable errors instead of aborts.
+- **Static Typing Wired End-to-End**: Type checking gates the CLI (exit 65), AST interpretation, and `use` imports; literals typed INT/FLOAT by spelling and wholeness.
+- **Per-VM GC (issue #39)**: `reallocate`/`markObject` take the owning VM; two VM instances no longer share collector state.
+- **Polish**: String escapes in both compilers, `OP_USE` module binding fix (all `std.lib` wrappers run standalone), IR block scoping (issue #41), FFI pointer-width returns, shell-free process exec, CMake without LLVM.
+- See [v1.7.0 Release Notes](docs/releases/v1.7.0.md) and the full [CHANGELOG.md](CHANGELOG.md) for more details.
 
 ## 📝 Recent Changes (v1.6.5)
 

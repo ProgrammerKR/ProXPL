@@ -1,6 +1,6 @@
 # ProXPL Implementation Status Matrix
 
-**Version**: v1.6.5 (Hardened Core)  
+**Version**: v1.7.0 (Verified Core)  
 **Last Updated**: 2026-12-11
 
 This document provides a ground-truth audit of the ProXPL repository. It categorizes every major language feature into its actual implementation status by tracking it across the compiler pipeline: Lexer/Parser (Frontend) → Type Checker → Bytecode/IR → VM/Runtime.

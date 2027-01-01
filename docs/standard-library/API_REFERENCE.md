@@ -1,6 +1,6 @@
 # ProXPL Standard Library Complete API Reference
 
-**Version**: v1.6.5 (Hardened Core)  
+**Version**: v1.7.0 (Verified Core)  
 **Last Updated**: 2026-12-11  
 **Total Native Functions**: 75+
 
@@ -274,7 +274,7 @@ Immediately terminates the ProXPL runtime with status `code`.
 Returns `"Windows"`, `"Linux"`, `"macOS"`, or `"Unknown"`.
 
 ### `version(): string`
-Returns the ProXPL runtime version string (e.g., `"ProXPL 1.6.5"`).
+Returns the ProXPL runtime version string (e.g., `"ProXPL 1.7.0"`).
 
 ---
 

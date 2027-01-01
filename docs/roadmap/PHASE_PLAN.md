@@ -25,7 +25,7 @@ This document outlines the development phases for ProXPL, tracking our journey f
 - [x] System Interface (`std.sys`)
 
 ## ✅ Phase D - Ecosystem & Tooling (v1.6.x)
-**Status: Implemented & Hardened (v1.6.5)**
+**Status: Implemented & Hardened (v1.7.0)**
 - [x] VS Code Extension (Syntax Highlighting, Snippets, LSP Client)
 - [x] Package Manager (PRM) local project & manifest workflow
 - [x] Module System (`use` keyword) & Native FFI (`extern`)

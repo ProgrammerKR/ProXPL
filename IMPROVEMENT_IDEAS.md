@@ -1,7 +1,7 @@
 # ProXPL Improvement Ideas & Recommendations
 
 **Updated**: 2026-12-11  
-**Current Version**: v1.6.5  
+**Current Version**: v1.7.0  
 **Analysis Base**: Comprehensive codebase exploration & hardening sweep
 
 ---
