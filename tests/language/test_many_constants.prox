@@ -1,0 +1,407 @@
+// Regression tests for long-form constant operands (24-bit pool
+// indices): a chunk may now hold far more than 256 constants.
+//
+// This fixture is machine-generated (300 const declarations) to
+// push the script chunk's constant pool past entry 255, after
+// which every name/closure-operand opcode must switch to its
+// LONG twin (OP_DEFINE_GLOBAL_LONG, OP_GET_GLOBAL_LONG,
+// OP_CLOSURE_LONG, OP_CLASS_LONG, ...). Before this fix such
+// files failed with "Too many constants in one chunk (max 256)"
+// -- std/lib/ui.prox was the shipped casualty -- or, worse,
+// silently truncated indices for OP_USE/OP_INTERFACE/etc.
+//
+// The declarations after the const block deliberately use fresh
+// names so their pool indices exceed 255 and the LONG forms are
+// what actually execute (verified end-to-end: compile, CFG
+// verify, and run).
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+func probeFn() { return 1; }
+
+const C0 = 0;
+const C1 = 1;
+const C2 = 2;
+const C3 = 3;
+const C4 = 4;
+const C5 = 5;
+const C6 = 6;
+const C7 = 7;
+const C8 = 8;
+const C9 = 9;
+const C10 = 10;
+const C11 = 11;
+const C12 = 12;
+const C13 = 13;
+const C14 = 14;
+const C15 = 15;
+const C16 = 16;
+const C17 = 17;
+const C18 = 18;
+const C19 = 19;
+const C20 = 20;
+const C21 = 21;
+const C22 = 22;
+const C23 = 23;
+const C24 = 24;
+const C25 = 25;
+const C26 = 26;
+const C27 = 27;
+const C28 = 28;
+const C29 = 29;
+const C30 = 30;
+const C31 = 31;
+const C32 = 32;
+const C33 = 33;
+const C34 = 34;
+const C35 = 35;
+const C36 = 36;
+const C37 = 37;
+const C38 = 38;
+const C39 = 39;
+const C40 = 40;
+const C41 = 41;
+const C42 = 42;
+const C43 = 43;
+const C44 = 44;
+const C45 = 45;
+const C46 = 46;
+const C47 = 47;
+const C48 = 48;
+const C49 = 49;
+const C50 = 50;
+const C51 = 51;
+const C52 = 52;
+const C53 = 53;
+const C54 = 54;
+const C55 = 55;
+const C56 = 56;
+const C57 = 57;
+const C58 = 58;
+const C59 = 59;
+const C60 = 60;
+const C61 = 61;
+const C62 = 62;
+const C63 = 63;
+const C64 = 64;
+const C65 = 65;
+const C66 = 66;
+const C67 = 67;
+const C68 = 68;
+const C69 = 69;
+const C70 = 70;
+const C71 = 71;
+const C72 = 72;
+const C73 = 73;
+const C74 = 74;
+const C75 = 75;
+const C76 = 76;
+const C77 = 77;
+const C78 = 78;
+const C79 = 79;
+const C80 = 80;
+const C81 = 81;
+const C82 = 82;
+const C83 = 83;
+const C84 = 84;
+const C85 = 85;
+const C86 = 86;
+const C87 = 87;
+const C88 = 88;
+const C89 = 89;
+const C90 = 90;
+const C91 = 91;
+const C92 = 92;
+const C93 = 93;
+const C94 = 94;
+const C95 = 95;
+const C96 = 96;
+const C97 = 97;
+const C98 = 98;
+const C99 = 99;
+const C100 = 100;
+const C101 = 101;
+const C102 = 102;
+const C103 = 103;
+const C104 = 104;
+const C105 = 105;
+const C106 = 106;
+const C107 = 107;
+const C108 = 108;
+const C109 = 109;
+const C110 = 110;
+const C111 = 111;
+const C112 = 112;
+const C113 = 113;
+const C114 = 114;
+const C115 = 115;
+const C116 = 116;
+const C117 = 117;
+const C118 = 118;
+const C119 = 119;
+const C120 = 120;
+const C121 = 121;
+const C122 = 122;
+const C123 = 123;
+const C124 = 124;
+const C125 = 125;
+const C126 = 126;
+const C127 = 127;
+const C128 = 128;
+const C129 = 129;
+const C130 = 130;
+const C131 = 131;
+const C132 = 132;
+const C133 = 133;
+const C134 = 134;
+const C135 = 135;
+const C136 = 136;
+const C137 = 137;
+const C138 = 138;
+const C139 = 139;
+const C140 = 140;
+const C141 = 141;
+const C142 = 142;
+const C143 = 143;
+const C144 = 144;
+const C145 = 145;
+const C146 = 146;
+const C147 = 147;
+const C148 = 148;
+const C149 = 149;
+const C150 = 150;
+const C151 = 151;
+const C152 = 152;
+const C153 = 153;
+const C154 = 154;
+const C155 = 155;
+const C156 = 156;
+const C157 = 157;
+const C158 = 158;
+const C159 = 159;
+const C160 = 160;
+const C161 = 161;
+const C162 = 162;
+const C163 = 163;
+const C164 = 164;
+const C165 = 165;
+const C166 = 166;
+const C167 = 167;
+const C168 = 168;
+const C169 = 169;
+const C170 = 170;
+const C171 = 171;
+const C172 = 172;
+const C173 = 173;
+const C174 = 174;
+const C175 = 175;
+const C176 = 176;
+const C177 = 177;
+const C178 = 178;
+const C179 = 179;
+const C180 = 180;
+const C181 = 181;
+const C182 = 182;
+const C183 = 183;
+const C184 = 184;
+const C185 = 185;
+const C186 = 186;
+const C187 = 187;
+const C188 = 188;
+const C189 = 189;
+const C190 = 190;
+const C191 = 191;
+const C192 = 192;
+const C193 = 193;
+const C194 = 194;
+const C195 = 195;
+const C196 = 196;
+const C197 = 197;
+const C198 = 198;
+const C199 = 199;
+const C200 = 200;
+const C201 = 201;
+const C202 = 202;
+const C203 = 203;
+const C204 = 204;
+const C205 = 205;
+const C206 = 206;
+const C207 = 207;
+const C208 = 208;
+const C209 = 209;
+const C210 = 210;
+const C211 = 211;
+const C212 = 212;
+const C213 = 213;
+const C214 = 214;
+const C215 = 215;
+const C216 = 216;
+const C217 = 217;
+const C218 = 218;
+const C219 = 219;
+const C220 = 220;
+const C221 = 221;
+const C222 = 222;
+const C223 = 223;
+const C224 = 224;
+const C225 = 225;
+const C226 = 226;
+const C227 = 227;
+const C228 = 228;
+const C229 = 229;
+const C230 = 230;
+const C231 = 231;
+const C232 = 232;
+const C233 = 233;
+const C234 = 234;
+const C235 = 235;
+const C236 = 236;
+const C237 = 237;
+const C238 = 238;
+const C239 = 239;
+const C240 = 240;
+const C241 = 241;
+const C242 = 242;
+const C243 = 243;
+const C244 = 244;
+const C245 = 245;
+const C246 = 246;
+const C247 = 247;
+const C248 = 248;
+const C249 = 249;
+const C250 = 250;
+const C251 = 251;
+const C252 = 252;
+const C253 = 253;
+const C254 = 254;
+const C255 = 255;
+const C256 = 256;
+const C257 = 257;
+const C258 = 258;
+const C259 = 259;
+const C260 = 260;
+const C261 = 261;
+const C262 = 262;
+const C263 = 263;
+const C264 = 264;
+const C265 = 265;
+const C266 = 266;
+const C267 = 267;
+const C268 = 268;
+const C269 = 269;
+const C270 = 270;
+const C271 = 271;
+const C272 = 272;
+const C273 = 273;
+const C274 = 274;
+const C275 = 275;
+const C276 = 276;
+const C277 = 277;
+const C278 = 278;
+const C279 = 279;
+const C280 = 280;
+const C281 = 281;
+const C282 = 282;
+const C283 = 283;
+const C284 = 284;
+const C285 = 285;
+const C286 = 286;
+const C287 = 287;
+const C288 = 288;
+const C289 = 289;
+const C290 = 290;
+const C291 = 291;
+const C292 = 292;
+const C293 = 293;
+const C294 = 294;
+const C295 = 295;
+const C296 = 296;
+const C297 = 297;
+const C298 = 298;
+const C299 = 299;
+
+assertEq(C0 + C149 + C255 + C256 + C299, 959, "GET_GLOBAL_LONG reads late constants");
+
+// OP_DEFINE_GLOBAL_LONG / OP_SET_GLOBAL_LONG / OP_GET_GLOBAL_LONG
+let lateVar = 1;
+lateVar = 42;
+assertEq(lateVar, 42, "SET_GLOBAL_LONG assigns a late variable");
+
+// OP_CLASS_LONG / OP_METHOD_LONG / OP_GET_PROPERTY_LONG (method call)
+class LateBase {
+    func lateWho() { return "base"; }
+}
+class LateSub extends LateBase {
+    func lateWho() { return super.lateWho() + "+sub"; }
+}
+let inst = LateSub();
+assertEq(inst.lateWho(), "base+sub", "OP_GET_SUPER_LONG + OP_GET_PROPERTY_LONG method call");
+
+// OP_SET_PROPERTY_LONG / OP_GET_PROPERTY_LONG (fresh field name)
+inst.lateField = 7;
+assertEq(inst.lateField, 7, "SET/GET_PROPERTY_LONG on a fresh field");
+
+// OP_CLOSURE_LONG
+let fs = [];
+push(fs, func() { return C290; });
+push(fs, func() { return C299; });
+assertEq(fs[0](), 290, "OP_CLOSURE_LONG first lambda");
+assertEq(fs[1](), 299, "OP_CLOSURE_LONG second lambda");
+
+// OP_USE_LONG (module name enters the pool after the consts)
+use std.lib.sys;
+assertTrue(len(Sys.argv()) >= 2, "OP_USE_LONG loads std.lib.sys");
+
+// OP_INTERFACE_LONG / OP_TRAIT_LONG (declaration + global binding)
+interface ShapeLate {
+    func area();
+}
+assertTrue(ShapeLate != null, "OP_INTERFACE_LONG binds the interface");
+
+trait GreeterLate {
+    func greet() { return "hi"; }
+}
+assertTrue(GreeterLate != null, "OP_TRAIT_LONG binds the trait");
+
+// OP_CONTEXT_LONG / OP_LAYER_LONG (nested layer)
+context LateCtx {
+    layer InnerLate {
+        func ctxProbe() { return 88; }
+    }
+}
+assertTrue(LateCtx != null, "OP_CONTEXT_LONG binds the context");
+
+// OP_LAYER_LONG at top level (+ override dispatch)
+layer LateLayer {
+    override func probeFn() { return 77; }
+}
+assertEq(probeFn(), 1, "layer override inactive outside activate");
+activate LateLayer {
+    assertEq(probeFn(), 77, "OP_LAYER_LONG override active inside activate");
+}
+assertEq(probeFn(), 1, "layer override removed after activate block");
+
+// OP_INTENT_LONG / OP_RESOLVER_LONG
+intent LatePing(msg: string);
+resolver LatePong(matches LatePing(m)) {
+    return "pong:" + m;
+}
+assertEq(LatePing("hello"), "pong:hello", "OP_INTENT_LONG + OP_RESOLVER_LONG dispatch");
+
+print("ALL MANY-CONSTANTS TESTS PASSED");

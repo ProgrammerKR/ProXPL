@@ -577,13 +577,19 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       [OP_SET_LOCAL_2] = &&DO_OP_SET_LOCAL_2,
       [OP_SET_LOCAL_3] = &&DO_OP_SET_LOCAL_3,
       [OP_GET_GLOBAL] = &&DO_OP_GET_GLOBAL,
+      [OP_GET_GLOBAL_LONG] = &&DO_OP_GET_GLOBAL_LONG,
       [OP_DEFINE_GLOBAL] = &&DO_OP_DEFINE_GLOBAL,
+      [OP_DEFINE_GLOBAL_LONG] = &&DO_OP_DEFINE_GLOBAL_LONG,
       [OP_SET_GLOBAL] = &&DO_OP_SET_GLOBAL,
+      [OP_SET_GLOBAL_LONG] = &&DO_OP_SET_GLOBAL_LONG,
       [OP_GET_UPVALUE] = &&DO_OP_GET_UPVALUE,
       [OP_SET_UPVALUE] = &&DO_OP_SET_UPVALUE,
       [OP_GET_PROPERTY] = &&DO_OP_GET_PROPERTY,
+      [OP_GET_PROPERTY_LONG] = &&DO_OP_GET_PROPERTY_LONG,
       [OP_SET_PROPERTY] = &&DO_OP_SET_PROPERTY,
+      [OP_SET_PROPERTY_LONG] = &&DO_OP_SET_PROPERTY_LONG,
       [OP_GET_SUPER] = &&DO_OP_GET_SUPER,
+      [OP_GET_SUPER_LONG] = &&DO_OP_GET_SUPER_LONG,
       [OP_EQUAL] = &&DO_OP_EQUAL,
       [OP_GREATER] = &&DO_OP_GREATER,
       [OP_LESS] = &&DO_OP_LESS,
@@ -601,21 +607,29 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       [OP_INVOKE] = &&DO_OP_INVOKE,
       [OP_SUPER_INVOKE] = &&DO_OP_SUPER_INVOKE,
       [OP_CLOSURE] = &&DO_OP_CLOSURE,
+      [OP_CLOSURE_LONG] = &&DO_OP_CLOSURE_LONG,
       [OP_CLOSE_UPVALUE] = &&DO_OP_CLOSE_UPVALUE,
       [OP_RETURN] = &&DO_OP_RETURN,
       [OP_CLASS] = &&DO_OP_CLASS,
+      [OP_CLASS_LONG] = &&DO_OP_CLASS_LONG,
       [OP_INHERIT] = &&DO_OP_INHERIT,
       [OP_METHOD] = &&DO_OP_METHOD,
+      [OP_METHOD_LONG] = &&DO_OP_METHOD_LONG,
       [OP_USE] = &&DO_OP_USE,
+      [OP_USE_LONG] = &&DO_OP_USE_LONG,
       [OP_TRY] = &&DO_OP_TRY,
       [OP_CATCH] = &&DO_OP_CATCH,
       [OP_END_TRY] = &&DO_OP_END_TRY,
       [OP_THROW] = &&DO_OP_THROW,
       [OP_INTERFACE] = &&DO_OP_INTERFACE,
+      [OP_INTERFACE_LONG] = &&DO_OP_INTERFACE_LONG,
       [OP_TRAIT] = &&DO_OP_TRAIT,
+      [OP_TRAIT_LONG] = &&DO_OP_TRAIT_LONG,
       [OP_IMPLEMENT] = &&DO_OP_IMPLEMENT,
       [OP_INTENT] = &&DO_OP_INTENT,
+      [OP_INTENT_LONG] = &&DO_OP_INTENT_LONG,
       [OP_RESOLVER] = &&DO_OP_RESOLVER,
+      [OP_RESOLVER_LONG] = &&DO_OP_RESOLVER_LONG,
       [OP_MAKE_FOREIGN] = &&DO_OP_MAKE_FOREIGN,
       [OP_MODULO] = &&DO_OP_MODULO,
       [OP_POWER] = &&DO_OP_POWER,
@@ -629,7 +643,9 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       [OP_MAKE_TENSOR] = &&DO_OP_MAKE_TENSOR,
       [OP_UNWRAP] = &&DO_OP_UNWRAP,
       [OP_CONTEXT] = &&DO_OP_CONTEXT,
+      [OP_CONTEXT_LONG] = &&DO_OP_CONTEXT_LONG,
       [OP_LAYER] = &&DO_OP_LAYER,
+      [OP_LAYER_LONG] = &&DO_OP_LAYER_LONG,
       [OP_ACTIVATE] = &&DO_OP_ACTIVATE,
       [OP_END_ACTIVATE] = &&DO_OP_END_ACTIVATE,
       [OP_LESS_EQUAL] = &&DO_OP_LESS_EQUAL,
@@ -979,6 +995,55 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_GET_GLOBAL_LONG) {
+      const uint8_t* opIp = ip - 1; /* opcode address, for GIC cache index */
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      ObjFunction* func = frame->closure->function;
+
+      if (pvm->activeContextCount > 0) {
+          Value value;
+          STORE_FRAME();
+          if (resolveContextualMethod(pvm, name, &value)) {
+              PUSH(value);
+              DISPATCH();
+          }
+      }
+
+      /* GIC FAST PATH: If we have a valid entry cached for this table state, use it. */
+      if (func->cache != NULL && pvm->globals.entries != NULL) {
+          GICEntry* cache = &((GICEntry*)func->cache)[(size_t)(opIp - func->chunk.code)];
+          if (cache->entries == pvm->globals.entries && cache->entry != NULL && cache->entry->key == name) {
+              PUSH(cache->entry->value);
+              DISPATCH();
+          }
+      }
+
+      // tableGet SLOW PATH
+      Entry* entry = tableGetEntry(&pvm->globals, name);
+      if (entry == NULL) {
+        STORE_FRAME();
+        runtimeError(pvm, "Undefined variable '%s'.", name->chars);
+        return INTERPRET_RUNTIME_ERROR;
+      }
+      
+      /* Populate/Update Cache */
+      if (func->cache == NULL) {
+          STORE_FRAME();
+          size_t cacheSize = sizeof(GICEntry) * (size_t)func->chunk.count;
+          func->cache = reallocate(pvm, NULL, 0, cacheSize);
+          memset(func->cache, 0, cacheSize);
+          LOAD_FRAME();
+      }
+      GICEntry* cache = &((GICEntry*)func->cache)[(size_t)(opIp - func->chunk.code)];
+      cache->entries = pvm->globals.entries;
+      cache->entry = entry;
+
+      PUSH(entry->value);
+      DISPATCH();
+  }
   CASE_OP(OP_DEFINE_GLOBAL) {
       ObjString* name = READ_STRING();
       STORE_FRAME();
@@ -987,6 +1052,16 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_DEFINE_GLOBAL_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      STORE_FRAME();
+      tableSet(&pvm->globals, name, stackTop[-1]);
+      stackTop--;
+      DISPATCH();
+  }
   CASE_OP(OP_SET_GLOBAL) {
       ObjString* name = READ_STRING();
       STORE_FRAME();
@@ -998,6 +1073,19 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_SET_GLOBAL_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      STORE_FRAME();
+      if (tableSet(&pvm->globals, name, stackTop[-1])) {
+        tableDelete(&pvm->globals, name);
+        runtimeError(pvm, "Undefined variable '%s'.", name->chars);
+        return INTERPRET_RUNTIME_ERROR;
+      }
+      DISPATCH();
+  }
   CASE_OP(OP_GET_UPVALUE) {
       uint8_t slot = READ_BYTE();
       PUSH(*frame->closure->upvalues[slot]->location);
@@ -1053,6 +1141,51 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_GET_PROPERTY_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      Value target = stackTop[-1];
+      if (IS_INSTANCE(target)) {
+          ObjInstance* instance = AS_INSTANCE(target);
+          Value value;
+          if (tableGet(&instance->fields, name, &value)) {
+              stackTop[-1] = value;
+              DISPATCH();
+          }
+          STORE_FRAME();
+          if (!bindMethod(instance->klass, name, pvm)) {
+              return INTERPRET_RUNTIME_ERROR;
+          }
+          LOAD_FRAME();
+      } else if (IS_MODULE(target)) {
+          ObjModule* module = AS_MODULE(target);
+          Value value;
+          if (tableGet(&module->exports, name, &value)) {
+              stackTop[-1] = value;
+              DISPATCH();
+          }
+          STORE_FRAME();
+          runtimeError(pvm, "Undefined property '%s' in module '%s'.", name->chars, module->name->chars);
+          return INTERPRET_RUNTIME_ERROR;
+      } else if (IS_CLASS(target)) {
+          ObjClass* klass = AS_CLASS(target);
+          Value value;
+          if (tableGet(&klass->methods, name, &value)) {
+              stackTop[-1] = value;
+              DISPATCH();
+          }
+          STORE_FRAME();
+          runtimeError(pvm, "Undefined static property '%s' in class '%s'.", name->chars, klass->name->chars);
+          return INTERPRET_RUNTIME_ERROR;
+      } else {
+          STORE_FRAME();
+          runtimeError(pvm, "Only instances and modules have properties.");
+          return INTERPRET_RUNTIME_ERROR;
+      }
+      DISPATCH();
+  }
   CASE_OP(OP_SET_PROPERTY) {
       ObjString* name = READ_STRING();
       if (IS_INSTANCE(stackTop[-2])) {
@@ -1077,6 +1210,32 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_SET_PROPERTY_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      if (IS_INSTANCE(stackTop[-2])) {
+          ObjInstance* instance = AS_INSTANCE(stackTop[-2]);
+          STORE_FRAME();
+          tableSet(&instance->fields, name, stackTop[-1]);
+          Value value = stackTop[-1];
+          stackTop -= 2;
+          PUSH(value);
+      } else if (IS_CLASS(stackTop[-2])) {
+          ObjClass* klass = AS_CLASS(stackTop[-2]);
+          STORE_FRAME();
+          tableSet(&klass->methods, name, stackTop[-1]);
+          Value value = stackTop[-1];
+          stackTop -= 2;
+          PUSH(value);
+      } else {
+        STORE_FRAME();
+        runtimeError(pvm, "Only instances and classes have fields.");
+        return INTERPRET_RUNTIME_ERROR;
+      }
+      DISPATCH();
+  }
   CASE_OP(OP_GET_SUPER) {
       ObjString* name = READ_STRING();
       if (!IS_CLASS(stackTop[-1])) {
@@ -1093,6 +1252,24 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_GET_SUPER_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      if (!IS_CLASS(stackTop[-1])) {
+          STORE_FRAME();
+          runtimeError(pvm, "Superclass must be a class.");
+          return INTERPRET_RUNTIME_ERROR;
+      }
+      ObjClass* superclass = AS_CLASS(*(--stackTop));
+      STORE_FRAME();
+      if (!bindMethod(superclass, name, pvm)) {
+        return INTERPRET_RUNTIME_ERROR;
+      }
+      LOAD_FRAME();
+      DISPATCH();
+  }
   CASE_OP(OP_EQUAL) {
       Value b = stackTop[-1];
       Value a = stackTop[-2];
@@ -1670,6 +1847,27 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_CLOSURE_LONG) {
+      uint32_t fnIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjFunction* function = AS_FUNCTION(frame->closure->function->chunk.constants.values[fnIndex]);
+      STORE_FRAME();
+      ObjClosure* closure = newClosure(function);
+      PUSH(OBJ_VAL(closure));
+      for (int i = 0; i < closure->upvalueCount; i++) {
+          uint8_t isLocal = READ_BYTE();
+          uint8_t index = READ_BYTE();
+          if (isLocal) {
+              STORE_FRAME();
+              closure->upvalues[i] = captureUpvalue(frame->slots + index, pvm);
+              LOAD_FRAME();
+          } else {
+              closure->upvalues[i] = frame->closure->upvalues[index];
+          }
+      }
+      DISPATCH();
+  }
   CASE_OP(OP_CLOSE_UPVALUE) {
       if (pvm->openUpvalues != NULL) {
           STORE_FRAME();
@@ -1702,6 +1900,15 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       PUSH(OBJ_VAL(newClass(name)));
       DISPATCH();
   }
+
+  CASE_OP(OP_CLASS_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      STORE_FRAME();
+      PUSH(OBJ_VAL(newClass(name)));
+      DISPATCH();
+  }
     CASE_OP(OP_INHERIT) {
       Value superclass = stackTop[-2];
       if (!IS_CLASS(superclass)) {
@@ -1724,6 +1931,16 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_METHOD_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      STORE_FRAME();
+      defineMethod(name, pvm);
+      LOAD_FRAME();
+      DISPATCH();
+  }
   CASE_OP(OP_USE) {
       ObjString* name = READ_STRING();
       STORE_FRAME();
@@ -1900,6 +2117,184 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_USE_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      STORE_FRAME();
+      Value moduleVal;
+      if (!tableGet(&pvm->importer.modules, name, &moduleVal)) {
+          void* modPtr = NULL;
+          if (!loadModule(&pvm->importer, name->chars, &modPtr)) {
+              runtimeError(pvm, "Could not find module '%s'.", name->chars);
+              return INTERPRET_RUNTIME_ERROR;
+          }
+          // After load, module should now be in the import table
+          if (!tableGet(&pvm->importer.modules, name, &moduleVal)) {
+              moduleVal = NIL_VAL;
+          }
+      }
+      
+      // If module is a string, it means it's a file path we need to run
+      if (IS_STRING(moduleVal)) {
+          ObjString* pathStr = AS_STRING(moduleVal);
+          char* source = readFile(pathStr->chars);
+          if (source == NULL) {
+              runtimeError(pvm, "Could not read module file '%s'.", pathStr->chars);
+              return INTERPRET_RUNTIME_ERROR;
+          }
+          trackSource(pvm, source);
+          
+          // --- New multi-pass pipeline (matches runFile) ---
+          // Step 1: Tokenize
+          Scanner modScanner;
+          initScanner(&modScanner, source);
+          int modTokenCap = 8192;
+          Token* modTokens = (Token*)malloc(sizeof(Token) * modTokenCap);
+          if (!modTokens) {
+              runtimeError(pvm, "Out of memory tokenizing module '%s'.", pathStr->chars);
+              return INTERPRET_RUNTIME_ERROR;
+          }
+          int modTokenCount = 0;
+          bool modScanError = false;
+          for (;;) {
+              Token t = scanToken(&modScanner);
+              if (modTokenCount >= modTokenCap) {
+                  modTokenCap *= 2;
+                  Token* newBuf = (Token*)realloc(modTokens, sizeof(Token) * modTokenCap);
+                  if (!newBuf) {
+                      free(modTokens);
+                      runtimeError(pvm, "Out of memory tokenizing module '%s'.", pathStr->chars);
+                      return INTERPRET_RUNTIME_ERROR;
+                  }
+                  modTokens = newBuf;
+              }
+              modTokens[modTokenCount++] = t;
+              if (t.type == TOKEN_ERROR) { modScanError = true; break; }
+              if (t.type == TOKEN_EOF) break;
+          }
+          if (modScanError) {
+              free(modTokens);
+              runtimeError(pvm, "Scan error in module '%s'.", pathStr->chars);
+              return INTERPRET_COMPILE_ERROR;
+          }
+
+          // Step 2: Parse
+          Parser modParser;
+          initParser(&modParser, modTokens, modTokenCount, source);
+          StmtList* modStmts = parse(&modParser);
+          if (modParser.hadError || modStmts == NULL || modStmts->count == 0) {
+              if (modStmts) freeStmtList(modStmts);
+              free(modTokens);
+              runtimeError(pvm, "Parse error in module '%s'.", pathStr->chars);
+              return INTERPRET_COMPILE_ERROR;
+          }
+
+          // Step 3: Optimize AST
+          optimizeAST(modStmts);
+
+          // Step 3b: Type check (matches the runFile pipeline in
+          // main.c). Module files previously skipped this step, so
+          // type errors in libraries surfaced as confusing runtime
+          // failures -- or, for wrong-arity calls, not at all.
+          {
+              TypeChecker modChecker;
+              initTypeChecker(&modChecker);
+              bool typesOk = checkTypes(&modChecker, modStmts);
+              int typeErrors = modChecker.errorCount;
+              freeTypeChecker(&modChecker);
+              if (!typesOk) {
+                  freeStmtList(modStmts);
+                  free(modTokens);
+                  runtimeError(pvm, "Type checking failed in module '%s' (%d error(s)).",
+                               pathStr->chars, typeErrors);
+                  return INTERPRET_COMPILE_ERROR;
+              }
+          }
+
+          // Step 4: Generate bytecode (disable GC across compilation of unrooted chunks)
+          size_t savedNextGC = pvm->nextGC;
+          pvm->nextGC = (size_t)-1;
+          ObjFunction* function = newFunction();
+          if (!generateBytecode(modStmts, function)) {
+              pvm->nextGC = savedNextGC;
+              freeStmtList(modStmts);
+              free(modTokens);
+              runtimeError(pvm, "Compile error in module '%s'.", pathStr->chars);
+              return INTERPRET_COMPILE_ERROR;
+          }
+          if (!verifyFunction(function, pathStr->chars)) {
+              pvm->nextGC = savedNextGC;
+              freeStmtList(modStmts);
+              free(modTokens);
+              runtimeError(pvm, "Bytecode verification failed in module '%s'.", pathStr->chars);
+              return INTERPRET_COMPILE_ERROR;
+          }
+          freeStmtList(modStmts);
+          free(modTokens);
+          
+          push(pvm, OBJ_VAL(function));
+          ObjClosure* closure = newClosure(function);
+          pop(pvm);
+          push(pvm, OBJ_VAL(closure));
+          pvm->nextGC = savedNextGC;
+
+          if (pvm->frameCount >= FRAMES_MAX) {
+              pop(pvm);
+              runtimeError(pvm, "Stack overflow loading module '%s'.", name->chars);
+              return INTERPRET_RUNTIME_ERROR;
+          }
+          
+          CallFrame* moduleFrame = &pvm->frames[pvm->frameCount++];
+          moduleFrame->closure = closure;
+          moduleFrame->ip = function->chunk.code;
+          moduleFrame->slots = pvm->stackTop - 1;
+          
+          const char* prevSource = pvm->source;
+          pvm->source = source;
+          int tFrameCount = pvm->frameCount - 1;
+          InterpretResult res = runEx(pvm, tFrameCount);
+          pvm->source = prevSource;
+          if (res != INTERPRET_OK) {
+              return res;
+          }
+          
+          // Pop closure
+          pop(pvm);
+          
+          // Check if module exported itself
+          if (!tableGet(&pvm->importer.modules, name, &moduleVal)) {
+              moduleVal = NIL_VAL;
+          }
+      }
+      
+      // Bind module to a variable named after the last path segment
+      // e.g., std.native.fs -> fs, std.native.path -> path
+      char* lastSegment = strrchr(name->chars, '.');
+      if (lastSegment) {
+          lastSegment++;
+      } else {
+          lastSegment = name->chars;
+      }
+      ObjString* bindName = copyString(lastSegment, (int)strlen(lastSegment));
+      push(pvm, OBJ_VAL(bindName));
+      push(pvm, moduleVal);
+      // Bind only real module objects. File modules (std/lib/*.prox)
+      // leave a path string (or null) in the importer table under
+      // their name; binding that would clobber the native-module
+      // binding (e.g. `json`) established by the lib file's own
+      // internal `use std.native.json`, breaking every std.lib
+      // wrapper when imported on its own. Classes/functions from lib
+      // files are globals in their own right and need no binding.
+      if (IS_MODULE(moduleVal)) {
+          tableSet(&pvm->globals, bindName, moduleVal);
+      }
+      pop(pvm);
+      pop(pvm);
+      LOAD_FRAME();
+      DISPATCH();
+  }
     CASE_OP(OP_INTERFACE) {
         ObjString* name = AS_STRING(READ_CONSTANT());
         STORE_FRAME();
@@ -1907,6 +2302,15 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
         DISPATCH();
     }
     
+
+    CASE_OP(OP_INTERFACE_LONG) {
+        uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+        ip += 3;
+        ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+        STORE_FRAME();
+        PUSH(OBJ_VAL(newInterface(name)));
+        DISPATCH();
+    }
     CASE_OP(OP_TRAIT) {
         ObjString* name = AS_STRING(READ_CONSTANT());
         STORE_FRAME();
@@ -1914,6 +2318,15 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
         DISPATCH();
     }
   
+
+    CASE_OP(OP_TRAIT_LONG) {
+        uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+        ip += 3;
+        ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+        STORE_FRAME();
+        PUSH(OBJ_VAL(newInterface(name)));
+        DISPATCH();
+    }
   CASE_OP(OP_IMPLEMENT) {
       Value interfaceVal = stackTop[-1];
       Value classVal = stackTop[-2];
@@ -2323,6 +2736,15 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_CONTEXT_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      STORE_FRAME();
+      PUSH(OBJ_VAL(newContext(name)));
+      DISPATCH();
+  }
   CASE_OP(OP_LAYER) {
       ObjString* name = READ_STRING();
       STORE_FRAME();
@@ -2338,6 +2760,23 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_LAYER_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      STORE_FRAME();
+      ObjLayer* layer = newLayer(name);
+      PUSH(OBJ_VAL(layer));
+      // Register into the context below, if any. At top level
+      // there may be nothing below (stackTop-2 would read out of
+      // bounds); the layer is then bound by OP_DEFINE_GLOBAL.
+      if (stackTop - 2 >= pvm->stack && IS_CONTEXT(stackTop[-2])) {
+          STORE_FRAME();
+          tableSet(&AS_CONTEXT(stackTop[-2])->layers, name, OBJ_VAL(layer));
+      }
+      DISPATCH();
+  }
   CASE_OP(OP_ACTIVATE) {
       Value contextVal = *(--stackTop);
       if (IS_LAYER(contextVal)) {
@@ -2381,6 +2820,20 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+
+  CASE_OP(OP_INTENT_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      uint32_t pCount = 0;
+      pCount |= ((uint32_t)*ip++);
+      pCount |= ((uint32_t)*ip++ << 8);
+      pCount |= ((uint32_t)*ip++ << 16);
+      pCount |= ((uint32_t)*ip++ << 24);
+      STORE_FRAME();
+      PUSH(OBJ_VAL(newIntent(name, (int)pCount)));
+      DISPATCH();
+  }
   CASE_OP(OP_RESOLVER) {
       ObjString* name = READ_STRING();
       uint32_t targetConst = 0;
@@ -2445,6 +2898,72 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
 
+
+  CASE_OP(OP_RESOLVER_LONG) {
+      uint32_t nameIndex = ip[0] | (ip[1] << 8) | (ip[2] << 16);
+      ip += 3;
+      ObjString* name = AS_STRING(frame->closure->function->chunk.constants.values[nameIndex]);
+      uint32_t targetConst = 0;
+      targetConst |= ((uint32_t)*ip++);
+      targetConst |= ((uint32_t)*ip++ << 8);
+      targetConst |= ((uint32_t)*ip++ << 16);
+      targetConst |= ((uint32_t)*ip++ << 24);
+      
+      Value handlerVal = stackTop[-1];
+      STORE_FRAME();
+      
+      if (!IS_CLOSURE(handlerVal)) {
+          runtimeError(pvm, "Resolver handler must be a closure.");
+          return INTERPRET_RUNTIME_ERROR;
+      }
+      
+      ObjClosure* handler = AS_CLOSURE(handlerVal);
+
+      // Resolver patterns: count then one int32 per position
+      // (0 = binder, else constantIndex+1 for a literal pattern).
+      uint32_t patCount = 0;
+      patCount |= ((uint32_t)*ip++);
+      patCount |= ((uint32_t)*ip++ << 8);
+      patCount |= ((uint32_t)*ip++ << 16);
+      patCount |= ((uint32_t)*ip++ << 24);
+      ResolverPattern* patterns = NULL;
+      if (patCount > 0) {
+          patterns = GROW_ARRAY(pvm, ResolverPattern, NULL, 0, (int)patCount);
+          for (uint32_t pi = 0; pi < patCount; pi++) {
+              uint32_t enc = 0;
+              enc |= ((uint32_t)*ip++);
+              enc |= ((uint32_t)*ip++ << 8);
+              enc |= ((uint32_t)*ip++ << 16);
+              enc |= ((uint32_t)*ip++ << 24);
+              if (enc == 0) {
+                  patterns[pi].isBinder = true;
+                  patterns[pi].literal = NIL_VAL;
+              } else if (enc - 1 >= (uint32_t)frame->closure->function->chunk.constants.count) {
+                  reallocate(pvm, patterns, sizeof(ResolverPattern) * patCount, 0);
+                  runtimeError(pvm, "Resolver pattern constant out of bounds.");
+                  return INTERPRET_RUNTIME_ERROR;
+              } else {
+                  patterns[pi].isBinder = false;
+                  patterns[pi].literal =
+                      frame->closure->function->chunk.constants.values[enc - 1];
+              }
+          }
+      }
+      ObjString* targetIntentName = AS_STRING(frame->closure->function->chunk.constants.values[targetConst]);
+      
+      Value intentVal;
+      ObjResolver* resolver = newResolver(name, (int)targetConst, handler, patterns, (int)patCount);
+      if (tableGet(&pvm->globals, targetIntentName, &intentVal) && IS_INTENT(intentVal)) {
+          ObjIntent* intent = AS_INTENT(intentVal);
+          intentAddResolver(intent, resolver);
+      } else {
+          runtimeError(pvm, "Target intent '%s' not found.", targetIntentName->chars);
+          return INTERPRET_RUNTIME_ERROR;
+      }
+      stackTop--;
+      PUSH(OBJ_VAL(resolver));
+      DISPATCH();
+  }
   CASE_OP(OP_HALT) {
       pvm->stackTop = stackTop;
       return INTERPRET_OK;

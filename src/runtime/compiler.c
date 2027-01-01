@@ -120,20 +120,37 @@ static void emitReturn() {
   emitByte(OP_RETURN);
 }
 
-static uint8_t makeConstant(Value value) {
+// Add a value to the constant pool, returning its index.
+// The pool is addressed by 24-bit operands in the long forms
+// (OP_CONSTANT_LONG and friends), lifting the old 256-entry
+// chunk ceiling; beyond 2^24 constants is a hard error.
+static int makeConstantIndex(Value value) {
   push(&vm, value);
   int constant = addConstant(currentChunk(), value);
   pop(&vm);
-  if (constant > UINT8_MAX) {
+  if (constant > 0xffffff) {
     error("Too many constants in one chunk.");
     return 0;
   }
 
-  return (uint8_t)constant;
+  return constant;
+}
+
+// Emit a constant-pool index operand, using `longOp` with a
+// 3-byte little-endian index when the index exceeds 255.
+static void emitConstIndexOp(uint8_t shortOp, uint8_t longOp, int constant) {
+  if (constant > 255) {
+    emitByte(longOp);
+    emitByte((uint8_t)(constant & 0xff));
+    emitByte((uint8_t)((constant >> 8) & 0xff));
+    emitByte((uint8_t)((constant >> 16) & 0xff));
+  } else {
+    emitBytes(shortOp, (uint8_t)constant);
+  }
 }
 
 static void emitConstant(Value value) {
-  emitBytes(OP_CONSTANT, makeConstant(value));
+  emitConstIndexOp(OP_CONSTANT, OP_CONSTANT_LONG, makeConstantIndex(value));
 }
 
 static void initCompiler(Compiler* compiler, CompFunctionType type) {
@@ -171,8 +188,8 @@ static void declaration();
 static ParseRule* getRule(PxTokenType type);
 static void parsePrecedence(Precedence precedence);
 
-static uint8_t identifierConstant(Token* name) {
-  return makeConstant(OBJ_VAL(copyString(name->start, name->length)));
+static int identifierConstant(Token* name) {
+  return makeConstantIndex(OBJ_VAL(copyString(name->start, name->length)));
 }
 
 static bool identifiersEqual(Token* a, Token* b) {
@@ -218,7 +235,7 @@ static void declareVariable() {
   addLocal(*name);
 }
 
-static uint8_t parseVariable(const char* errorMessage) {
+static int parseVariable(const char* errorMessage) {
   consume(TOKEN_IDENTIFIER, errorMessage);
 
   declareVariable();
@@ -232,17 +249,18 @@ static void markInitialized() {
   current->locals[current->localCount - 1].depth = current->scopeDepth;
 }
 
-static void defineVariable(uint8_t global) {
+static void defineVariable(int global) {
   if (current->scopeDepth > 0) {
     markInitialized();
     return;
   }
 
-  emitBytes(OP_DEFINE_GLOBAL, global);
+  emitConstIndexOp(OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, global);
 }
 
 static void namedVariable(Token name, bool canAssign) {
   uint8_t getOp, setOp;
+  bool isGlobal = false;
   int arg = resolveLocal(current, &name);
   if (arg != -1) {
     getOp = OP_GET_LOCAL;
@@ -251,13 +269,22 @@ static void namedVariable(Token name, bool canAssign) {
     arg = identifierConstant(&name);
     getOp = OP_GET_GLOBAL;
     setOp = OP_SET_GLOBAL;
+    isGlobal = true;
   }
 
   if (canAssign && match(TOKEN_EQUAL)) {
     expression();
-    emitBytes(setOp, (uint8_t)arg);
+    if (isGlobal) {
+      emitConstIndexOp(setOp, OP_SET_GLOBAL_LONG, arg);
+    } else {
+      emitBytes(setOp, (uint8_t)arg);
+    }
   } else {
-    emitBytes(getOp, (uint8_t)arg);
+    if (isGlobal) {
+      emitConstIndexOp(getOp, OP_GET_GLOBAL_LONG, arg);
+    } else {
+      emitBytes(getOp, (uint8_t)arg);
+    }
   }
 }
 
@@ -460,7 +487,7 @@ static void expression() {
 }
 
 static void varDeclaration() {
-  uint8_t global = parseVariable("Expect variable name.");
+  int global = parseVariable("Expect variable name.");
 
   if (match(TOKEN_EQUAL)) {
     expression();

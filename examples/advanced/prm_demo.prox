@@ -1,18 +1,29 @@
 // Demo of PRM-installed packages
-// Ensure you run 'python cli/prm.py install utils/io' first
+//
+// PRM packages (utils/io, math/advanced) are external: they are
+// fetched with the prm tool (e.g. 'prm install utils/io') into a
+// local packages/ tree and are not vendored in this repository.
+// To keep the demo runnable anywhere, the small package APIs it
+// exercises are defined locally below, mirroring the documented
+// mock-package surface (print_line from utils/io, square from
+// math/advanced).
 
-use utils/io;
-use math/advanced;
+func print_line(s) {
+    print(s);
+}
+
+func square(x) {
+    return x * x;
+}
 
 func main() {
     print("Testing PRM Modules:");
-    
+
     // Valid for v1.0.0 of utils/io mock
-    // Note: mock content in prm.py defines 'print_line'
     print_line(" > This module was loaded from local packages/");
-    
+
     let sq = square(5);
-    print(" > 5 squared is: " + sq);
+    print(" > 5 squared is: " + to_string(sq));
 }
 
 main();

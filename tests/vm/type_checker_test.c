@@ -259,6 +259,21 @@ int main(void) {
     expectErrors("nominal param stays permissive for unknown values",
                  "class A {} func take(a: A) { return 1; } func f() { return 1; } let x = take(f());",
                  false);
+    expectErrors("nominal param accepts subclass instance",
+                 "class B {} class S extends B {} func take(a: B) { return 1; } let x = take(new S());",
+                 false);
+    expectErrors("nominal param accepts grandchild instance",
+                 "class B {} class M extends B {} class G extends M {} func take(a: B) { return 1; } let x = take(new G());",
+                 false);
+    expectErrors("nominal param rejects superclass instance",
+                 "class B {} class S extends B {} func take(a: S) { return 1; } let x = take(new B());",
+                 true);
+    expectErrors("subclass return satisfies base annotation",
+                 "class B {} class S extends B {} func f(): B { return new S(); }",
+                 false);
+    expectErrors("base return rejected for subclass annotation",
+                 "class B {} class S extends B {} func f(): S { return new B(); }",
+                 true);
 
     /* interpretAST wiring: ill-typed programs are refused before
      * execution, well-typed ones run. The OP_USE module pipeline

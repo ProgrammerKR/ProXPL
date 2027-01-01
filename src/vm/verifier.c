@@ -252,17 +252,42 @@ static int decodeInstruction(Verifier* v, int ip) {
             if (!CONST_BYTE(1, true)) return -1;
             v->netDelta[ip] = 1;
             return 2;
+        case OP_GET_GLOBAL_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->netDelta[ip] = 1;
+            return 4;
+        }
         case OP_DEFINE_GLOBAL:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;
             v->minRequired[ip] = 1;
             v->netDelta[ip] = -1;
             return 2;
+        case OP_DEFINE_GLOBAL_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->minRequired[ip] = 1;
+            v->netDelta[ip] = -1;
+            return 4;
+        }
         case OP_SET_GLOBAL:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;
             v->minRequired[ip] = 1;
             return 2;
+        case OP_SET_GLOBAL_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->minRequired[ip] = 1;
+            return 4;
+        }
         case OP_GET_UPVALUE:
             NEED(2);
             v->netDelta[ip] = 1;
@@ -277,18 +302,44 @@ static int decodeInstruction(Verifier* v, int ip) {
             if (!CONST_BYTE(1, true)) return -1;
             v->minRequired[ip] = 1; /* replaces receiver in place */
             return 2;
+        case OP_GET_PROPERTY_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->minRequired[ip] = 1; /* replaces receiver in place */
+            return 4;
+        }
         case OP_SET_PROPERTY:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;
             v->minRequired[ip] = 2;
             v->netDelta[ip] = -1;
             return 2;
+        case OP_SET_PROPERTY_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->minRequired[ip] = 2;
+            v->netDelta[ip] = -1;
+            return 4;
+        }
         case OP_GET_SUPER:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;
             v->minRequired[ip] = 2; /* this + superclass */
             v->netDelta[ip] = -1;
             return 2;
+        case OP_GET_SUPER_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->minRequired[ip] = 2; /* this + superclass */
+            v->netDelta[ip] = -1;
+            return 4;
+        }
 
         case OP_EQUAL:
         case OP_NOT_EQUAL:
@@ -397,6 +448,25 @@ static int decodeInstruction(Verifier* v, int ip) {
             v->netDelta[ip] = 1;
             return 2 + 2 * upvalues;
         }
+        case OP_CLOSURE_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, false)) return -1;
+            Value fnVal = chunk->constants.values[idx];
+            if (!IS_FUNCTION(fnVal)) {
+                fail(v, "OP_CLOSURE constant is not a function", ip);
+                return -1;
+            }
+            int upvalues = AS_FUNCTION(fnVal)->upvalueCount;
+            if (upvalues < 0 || upvalues > 255) {
+                fail(v, "OP_CLOSURE function has invalid upvalue count", ip);
+                return -1;
+            }
+            NEED(4 + 2 * upvalues);
+            v->netDelta[ip] = 1;
+            return 4 + 2 * upvalues;
+        }
         case OP_CLOSE_UPVALUE:
             v->minRequired[ip] = 1;
             v->netDelta[ip] = -1;
@@ -418,6 +488,14 @@ static int decodeInstruction(Verifier* v, int ip) {
             if (!CONST_BYTE(1, true)) return -1;
             v->netDelta[ip] = 1;
             return 2;
+        case OP_CLASS_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->netDelta[ip] = 1;
+            return 4;
+        }
         case OP_INHERIT:
             v->minRequired[ip] = 2;
             v->netDelta[ip] = -1;
@@ -428,10 +506,26 @@ static int decodeInstruction(Verifier* v, int ip) {
             v->minRequired[ip] = 2; /* class + closure */
             v->netDelta[ip] = -1;
             return 2;
+        case OP_METHOD_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->minRequired[ip] = 2; /* class + closure */
+            v->netDelta[ip] = -1;
+            return 4;
+        }
         case OP_USE:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;
             return 2;
+        case OP_USE_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            return 4;
+        }
 
         case OP_TRY:
             /* The VM discards this short offset; the compiler patches it
@@ -449,6 +543,15 @@ static int decodeInstruction(Verifier* v, int ip) {
             if (!CONST_BYTE(1, true)) return -1;
             v->netDelta[ip] = 1;
             return 2;
+        case OP_INTERFACE_LONG:
+        case OP_TRAIT_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->netDelta[ip] = 1;
+            return 4;
+        }
         case OP_IMPLEMENT:
             v->minRequired[ip] = 2;
             v->netDelta[ip] = -1;
@@ -499,6 +602,14 @@ static int decodeInstruction(Verifier* v, int ip) {
             if (!CONST_BYTE(1, true)) return -1;
             v->netDelta[ip] = 1;
             return 2;
+        case OP_CONTEXT_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            v->netDelta[ip] = 1;
+            return 4;
+        }
         case OP_LAYER:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;
@@ -506,6 +617,16 @@ static int decodeInstruction(Verifier* v, int ip) {
                layers have none (bound globally instead) */
             v->netDelta[ip] = 1;
             return 2;
+        case OP_LAYER_LONG: {
+            NEED(4);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            /* context below the new layer is optional: top-level
+               layers have none (bound globally instead) */
+            v->netDelta[ip] = 1;
+            return 4;
+        }
         case OP_ACTIVATE:
             v->minRequired[ip] = 1;
             v->netDelta[ip] = -1;
@@ -523,6 +644,19 @@ static int decodeInstruction(Verifier* v, int ip) {
             }
             v->netDelta[ip] = 1;
             return 6;
+        }
+        case OP_INTENT_LONG: {
+            NEED(8);
+            uint32_t idx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                           ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, idx, true)) return -1;
+            uint32_t pCount = readU32LE(code + ip + 4);
+            if (pCount > (uint32_t)INT_MAX) {
+                fail(v, "intent parameter count out of range", ip);
+                return -1;
+            }
+            v->netDelta[ip] = 1;
+            return 8;
         }
         case OP_RESOLVER: {
             NEED(6);
@@ -542,6 +676,27 @@ static int decodeInstruction(Verifier* v, int ip) {
             }
             v->minRequired[ip] = 1; /* handler closure */
             return 10 + (int)patCount * 4; /* pops handler, pushes resolver */
+        }
+        case OP_RESOLVER_LONG: {
+            NEED(8);
+            uint32_t nameIdx = (uint32_t)code[ip + 1] | ((uint32_t)code[ip + 2] << 8) |
+                               ((uint32_t)code[ip + 3] << 16);
+            if (!checkConstant(v, ip, nameIdx, true)) return -1;
+            uint32_t target = readU32LE(code + ip + 4);
+            if (!checkConstant(v, ip, target, true)) return -1;
+            NEED(12);
+            uint32_t patCount = readU32LE(code + ip + 8);
+            if (patCount > (uint32_t)INT_MAX / 4) {
+                fail(v, "resolver pattern count out of range", ip);
+                return -1;
+            }
+            NEED(12 + (int)patCount * 4);
+            for (uint32_t pi = 0; pi < patCount; pi++) {
+                uint32_t enc = readU32LE(code + ip + 12 + (int)pi * 4);
+                if (enc != 0 && !checkConstant(v, ip, enc - 1, false)) return -1;
+            }
+            v->minRequired[ip] = 1; /* handler closure */
+            return 12 + (int)patCount * 4; /* pops handler, pushes resolver */
         }
 
         case OP_HALT:

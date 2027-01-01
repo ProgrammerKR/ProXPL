@@ -55,6 +55,14 @@ typedef struct {
     // expressions for nominal class checking; restored after
     // the class body.
     char* currentClassName;
+    // Superclass registry for nominal compatibility: parallel
+    // arrays (classSupers[i] is the superclass of classNames[i],
+    // NULL when none). Checker-owned copies, freed by
+    // freeTypeChecker.
+    char** classNames;
+    char** classSupers;
+    int classCount;
+    int classCapacity;
 } TypeChecker;
 
 // --- API ---

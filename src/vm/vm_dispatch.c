@@ -80,6 +80,7 @@ static int vm_execute_simple(const Chunk *chunk) {
         [0 ... 255]    = &&do_INVALID,
         [OP_NOP]       = &&do_NOP,
         [OP_CONSTANT]  = &&do_CONSTANT,
+        [OP_CONSTANT_LONG] = &&do_CONSTANT_LONG,
         [OP_CALL]      = &&do_CALL,
         [OP_HALT]      = &&do_HALT,
         [OP_ADD]       = &&do_ADD,
@@ -108,6 +109,14 @@ static int vm_execute_simple(const Chunk *chunk) {
             size_t read = 0;
             uint64_t idx = read_uleb128_from(chunk->code + vm.ip, (size_t)chunk->count - vm.ip, &read);
             vm.ip += read;
+            Value v = get_const(chunk, idx);
+            push_value(&vm, v);
+            continue;
+        }
+        do_CONSTANT_LONG: {
+            if ((size_t)chunk->count - vm.ip < 3) return -1;
+            uint32_t idx = (uint32_t)chunk->code[vm.ip] | ((uint32_t)chunk->code[vm.ip + 1] << 8) | ((uint32_t)chunk->code[vm.ip + 2] << 16);
+            vm.ip += 3;
             Value v = get_const(chunk, idx);
             push_value(&vm, v);
             continue;
@@ -191,6 +200,13 @@ static int vm_execute_simple(const Chunk *chunk) {
                 size_t read = 0;
                 uint64_t idx = read_uleb128_from(chunk->code + vm.ip, (size_t)chunk->count - vm.ip, &read);
                 vm.ip += read;
+                Value v = get_const(chunk, idx);
+                push_value(&vm, v);
+            } break;
+            case OP_CONSTANT_LONG: {
+                if ((size_t)chunk->count - vm.ip < 3) return -1;
+                uint32_t idx = (uint32_t)chunk->code[vm.ip] | ((uint32_t)chunk->code[vm.ip + 1] << 8) | ((uint32_t)chunk->code[vm.ip + 2] << 16);
+                vm.ip += 3;
                 Value v = get_const(chunk, idx);
                 push_value(&vm, v);
             } break;

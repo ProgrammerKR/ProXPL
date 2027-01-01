@@ -245,7 +245,6 @@ list(REMOVE_ITEM LIB_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vm/vm_v2.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/protos/vm_register.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/vm/instr_handlers_template.c"
 )
 
 # Define the core library that all tools link against
@@ -275,6 +274,11 @@ if(UNIX)
     # executables failed to link (undefined fmod/pow/...) whenever
     # they happened to relink.
     target_link_libraries(prox_core PUBLIC pthread dl m)
+endif()
+
+if(WIN32)
+    # Winsock for the real networking natives (src/stdlib/net_native.c).
+    target_link_libraries(prox_core PUBLIC ws2_32)
 endif()
 
 # Aggressive optimizations for GCC/Clang in Release mode

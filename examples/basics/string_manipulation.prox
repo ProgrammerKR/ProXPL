@@ -5,11 +5,11 @@ func main() {
     print("Original: " + message);
     
     // Built-in functions
-    print("Upper: " + to_upper(message));
-    print("Lower: " + to_lower(message));
+    print("Upper: " + upper(message));
+    print("Lower: " + lower(message));
     
     let words = split(message, " ");
-    print("Word count: " + to_string(length(words)));
+    print("Word count: " + to_string(len(words)));
     
     let replaced = replace(message, "fast", "powerful");
     print("Replaced: " + replaced);

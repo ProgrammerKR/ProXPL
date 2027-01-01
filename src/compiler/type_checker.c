@@ -110,6 +110,72 @@ static bool isTypesEqual(TypeInfo t1, TypeInfo t2) {
     return isTypesEqualDepth(t1, t2, 0);
 }
 
+// --- Superclass registry (nominal compatibility) ---
+// Kept out of TypeInfo on purpose: symbol types duplicate some
+// strings and borrow others (AST-owned), while this registry is
+// fully owned by the checker and freed in freeTypeChecker.
+
+static const char* classSuperOf(TypeChecker* checker, const char* className) {
+    if (!className) return NULL;
+    for (int i = 0; i < checker->classCount; i++) {
+        if (strcmp(checker->classNames[i], className) == 0) {
+            return checker->classSupers[i];
+        }
+    }
+    return NULL;
+}
+
+static void registerClassSuper(TypeChecker* checker, const char* className, const char* superclassName) {
+    if (!className) return;
+    for (int i = 0; i < checker->classCount; i++) {
+        if (strcmp(checker->classNames[i], className) == 0) {
+            free(checker->classSupers[i]);
+            checker->classSupers[i] = superclassName ? strdup(superclassName) : NULL;
+            return;
+        }
+    }
+    if (checker->classCount >= checker->classCapacity) {
+        int newCap = checker->classCapacity ? checker->classCapacity * 2 : 16;
+        checker->classNames = (char**)realloc(checker->classNames, sizeof(char*) * (size_t)newCap);
+        checker->classSupers = (char**)realloc(checker->classSupers, sizeof(char*) * (size_t)newCap);
+        checker->classCapacity = newCap;
+    }
+    checker->classNames[checker->classCount] = strdup(className);
+    checker->classSupers[checker->classCount] = superclassName ? strdup(superclassName) : NULL;
+    checker->classCount++;
+}
+
+// True when `sub` is `super` or (transitively) extends it.
+// Depth-capped so cyclic hierarchies terminate (as incompatible).
+static bool isNominalSubclass(TypeChecker* checker, const char* sub, const char* super) {
+    if (!sub || !super) return false;
+    const char* cur = sub;
+    for (int depth = 0; depth < 64 && cur != NULL; depth++) {
+        if (strcmp(cur, super) == 0) return true;
+        cur = classSuperOf(checker, cur);
+    }
+    return false;
+}
+
+// isTypesEqual plus nominal subclass compatibility for named
+// class types (a Sub value satisfies a Base-typed slot).
+static bool typesCompatible(TypeChecker* checker, TypeInfo expected, TypeInfo actual) {
+    if (expected.kind == TYPE_CLASS && expected.name != NULL &&
+        actual.kind == TYPE_CLASS && actual.name != NULL) {
+        return isNominalSubclass(checker, actual.name, expected.name);
+    }
+    // Parser-produced nominal annotations (return/var annotations go
+    // through annotationTypeKind) are named TYPE_UNKNOWN, which
+    // isTypesEqual treats as permissive against everything. A
+    // named-unknown expected type matched against a named class
+    // actual is still a nominal comparison and must be checked.
+    if (expected.kind == TYPE_UNKNOWN && expected.name != NULL &&
+        actual.kind == TYPE_CLASS && actual.name != NULL) {
+        return isNominalSubclass(checker, actual.name, expected.name);
+    }
+    return isTypesEqual(expected, actual);
+}
+
 static TypeInfo duplicateType(TypeInfo type) {
     TypeInfo copy = type;
     if (type.name) copy.name = strdup(type.name);
@@ -471,7 +537,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
                  // and we want to allow dynamic types (Any), we will NOT error here.
                  // This fixes the bug where reassignment to inferred variables fails.
              } else {
-                if (!isTypesEqual(varType, valType) && valType.kind != TYPE_UNKNOWN) {
+                if (!typesCompatible(checker, varType, valType) && valType.kind != TYPE_UNKNOWN) {
                     if (!(varType.kind == TYPE_FLOAT && valType.kind == TYPE_INT)) {
                         error(checker, expr->line, "Type mismatch in assignment.");
                     }
@@ -544,7 +610,7 @@ static TypeInfo checkExpr(TypeChecker* checker, Expr* expr) {
                                        "Argument type mismatch in call.");
                                  break;
                              }
-                             if (!isTypesEqual(expected, actual) &&
+                             if (!typesCompatible(checker, expected, actual) &&
                                  !(expected.kind == TYPE_FLOAT &&
                                    actual.kind == TYPE_INT)) {
                                  error(checker, expr->line,
@@ -711,7 +777,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                     stmt->as.var_decl.type = initType;
                     declaredType = stmt->as.var_decl.type;
                 } else {
-                    if (!isTypesEqual(declaredType, initType) && initType.kind != TYPE_UNKNOWN) {
+                    if (!typesCompatible(checker, declaredType, initType) && initType.kind != TYPE_UNKNOWN) {
                         // Allow Int -> Float
                         if (!(declaredType.kind == TYPE_FLOAT && initType.kind == TYPE_INT)) {
                              error(checker, stmt->line, "Variable initializer type mismatch.");
@@ -858,6 +924,13 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                 classType.name = stmt->as.class_decl.name;
                 classType.methods = stmt->as.class_decl.methods;
                 defineSymbol(checker, stmt->as.class_decl.name, classType);
+            }
+            // Record the superclass (when named) for nominal
+            // compatibility: subclass instances satisfy base slots.
+            if (stmt->as.class_decl.name && stmt->as.class_decl.superclass &&
+                stmt->as.class_decl.superclass->type == EXPR_VARIABLE) {
+                registerClassSuper(checker, stmt->as.class_decl.name,
+                                   stmt->as.class_decl.superclass->as.variable.name);
             }
             
             // Check generic bounds
@@ -1040,7 +1113,7 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
                 bool numericPair =
                     (expected.kind == TYPE_INT || expected.kind == TYPE_FLOAT) &&
                     (retType.kind == TYPE_INT || retType.kind == TYPE_FLOAT);
-                if (!numericPair && !isTypesEqual(expected, retType)) {
+                if (!numericPair && !typesCompatible(checker, expected, retType)) {
                     error(checker, stmt->line, "Return type mismatch in return statement.");
                 }
             }
@@ -1244,6 +1317,10 @@ void initTypeChecker(TypeChecker *checker) {
     checker->suppressNextFuncDefine = false;
     checker->currentReturnType = NULL;
     checker->currentClassName = NULL;
+    checker->classNames = NULL;
+    checker->classSupers = NULL;
+    checker->classCount = 0;
+    checker->classCapacity = 0;
     beginScope(checker); // Global Scope
     
     // Define Builtins
@@ -1282,4 +1359,14 @@ void freeTypeChecker(TypeChecker *checker) {
     while (checker->currentScope) {
         endScope(checker);
     }
+    for (int i = 0; i < checker->classCount; i++) {
+        free(checker->classNames[i]);
+        free(checker->classSupers[i]);
+    }
+    free(checker->classNames);
+    free(checker->classSupers);
+    checker->classNames = NULL;
+    checker->classSupers = NULL;
+    checker->classCount = 0;
+    checker->classCapacity = 0;
 }

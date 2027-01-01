@@ -153,19 +153,54 @@ run_prox_test() {
     fi
 
 
+    # test_net_http.prox needs its loopback HTTP fixture: launch
+    # the Python echo server, capture its ephemeral port, and pass
+    # it as argv[2]. Without python3 the test is skipped, never
+    # silently passed.
+    local http_port="" http_port_file="" http_server_pid=""
+    if [[ "${test_name}" == "test_net_http.prox" ]]; then
+        if command -v python3 &>/dev/null; then
+            http_port_file="$(mktemp)"
+            python3 "${ROOT_DIR}/tests/integration/http_echo_server.py" > "${http_port_file}" 2>/dev/null &
+            http_server_pid=$!
+            for _ in $(seq 1 50); do
+                [ -s "${http_port_file}" ] && break
+                sleep 0.1
+            done
+            http_port="$(cat "${http_port_file}" 2>/dev/null)"
+            if [[ -z "${http_port}" ]]; then
+                echo -e "  [${YELLOW}SKIP${NC}] ${category_name}/${test_name} (HTTP fixture did not start)"
+                SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
+                kill ${http_server_pid} 2>/dev/null || true
+                rm -f "${http_port_file}"
+                return 0
+            fi
+        else
+            echo -e "  [${YELLOW}SKIP${NC}] ${category_name}/${test_name} (python3 fixture unavailable)"
+            SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
+            return 0
+        fi
+    fi
+
     local output=""
     local exit_code=0
 
     # Run test with 10-second timeout (providing newline to stdin so interactive input() does not hang)
     set +e
     if command -v timeout &>/dev/null; then
-        output="$(printf "\n" | timeout 10s "${PROXPL_BIN}" "${test_file}" 2>&1)"
+        output="$(printf "\n" | timeout 10s "${PROXPL_BIN}" "${test_file}" ${http_port} 2>&1)"
         exit_code=$?
     else
-        output="$(printf "\n" | "${PROXPL_BIN}" "${test_file}" 2>&1)"
+        output="$(printf "\n" | "${PROXPL_BIN}" "${test_file}" ${http_port} 2>&1)"
         exit_code=$?
     fi
     set -e
+
+    if [[ -n "${http_server_pid}" ]]; then
+        kill ${http_server_pid} 2>/dev/null || true
+        wait ${http_server_pid} 2>/dev/null || true
+        rm -f "${http_port_file}"
+    fi
 
     if [[ ${exit_code} -eq 0 ]]; then
         echo -e "  [${GREEN}PASS${NC}] ${category_name}/${test_name}"

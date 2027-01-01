@@ -136,13 +136,19 @@ int disassembleInstruction(Chunk *chunk, int offset) {
   case OP_INC_LOCAL:     return byteInstruction("OP_INC_LOCAL", chunk, offset);
   case OP_DEC_LOCAL:     return byteInstruction("OP_DEC_LOCAL", chunk, offset);
   case OP_GET_GLOBAL:    return constantInstruction("OP_GET_GLOBAL", chunk, offset);
+  case OP_GET_GLOBAL_LONG: return constantLongInstruction("OP_GET_GLOBAL_LONG", chunk, offset);
   case OP_DEFINE_GLOBAL: return constantInstruction("OP_DEFINE_GLOBAL", chunk, offset);
+  case OP_DEFINE_GLOBAL_LONG: return constantLongInstruction("OP_DEFINE_GLOBAL_LONG", chunk, offset);
   case OP_SET_GLOBAL:    return constantInstruction("OP_SET_GLOBAL", chunk, offset);
+  case OP_SET_GLOBAL_LONG: return constantLongInstruction("OP_SET_GLOBAL_LONG", chunk, offset);
   case OP_GET_UPVALUE:   return byteInstruction("OP_GET_UPVALUE", chunk, offset);
   case OP_SET_UPVALUE:   return byteInstruction("OP_SET_UPVALUE", chunk, offset);
   case OP_GET_PROPERTY:  return constantInstruction("OP_GET_PROPERTY", chunk, offset);
+  case OP_GET_PROPERTY_LONG: return constantLongInstruction("OP_GET_PROPERTY_LONG", chunk, offset);
   case OP_SET_PROPERTY:  return constantInstruction("OP_SET_PROPERTY", chunk, offset);
+  case OP_SET_PROPERTY_LONG: return constantLongInstruction("OP_SET_PROPERTY_LONG", chunk, offset);
   case OP_GET_SUPER:     return constantInstruction("OP_GET_SUPER", chunk, offset);
+  case OP_GET_SUPER_LONG: return constantLongInstruction("OP_GET_SUPER_LONG", chunk, offset);
   case OP_EQUAL:         return simpleInstruction("OP_EQUAL", offset);
   case OP_NOT_EQUAL:     return simpleInstruction("OP_NOT_EQUAL", offset);
   case OP_GREATER:       return simpleInstruction("OP_GREATER", offset);
@@ -177,6 +183,31 @@ int disassembleInstruction(Chunk *chunk, int offset) {
       printf("OP_CLOSURE <truncated>\n");
       return chunk->count;
     }
+  case OP_CLOSURE_LONG: {
+    if (offset + 3 >= chunk->count) {
+      printf("OP_CLOSURE_LONG <truncated>\n");
+      return chunk->count;
+    }
+    int cur = offset + 1;
+    uint32_t constant = (uint32_t)chunk->code[cur] | ((uint32_t)chunk->code[cur + 1] << 8) | ((uint32_t)chunk->code[cur + 2] << 16);
+    cur += 3;
+    printf("%-16s %4u ", "OP_CLOSURE_LONG", constant);
+    if (constant < (uint32_t)chunk->constants.count) {
+      printValue(chunk->constants.values[constant]);
+      printf("\n");
+      if (IS_FUNCTION(chunk->constants.values[constant])) {
+        ObjFunction *function = AS_FUNCTION(chunk->constants.values[constant]);
+        for (int j = 0; j < function->upvalueCount && cur + 1 < chunk->count; j++) {
+          int isLocal = chunk->code[cur++];
+          int index = chunk->code[cur++];
+          printf("%04d    |                     %s %d\n", cur - 2, isLocal ? "local" : "upvalue", index);
+        }
+      }
+    } else {
+      printf("<invalid>\n");
+    }
+    return cur;
+  }
     int cur = offset + 1;
     uint8_t constant = chunk->code[cur++];
     printf("%-16s %4d ", "OP_CLOSURE", constant);
@@ -199,24 +230,41 @@ int disassembleInstruction(Chunk *chunk, int offset) {
   case OP_CLOSE_UPVALUE: return simpleInstruction("OP_CLOSE_UPVALUE", offset);
   case OP_RETURN:        return simpleInstruction("OP_RETURN", offset);
   case OP_CLASS:         return constantInstruction("OP_CLASS", chunk, offset);
+  case OP_CLASS_LONG: return constantLongInstruction("OP_CLASS_LONG", chunk, offset);
   case OP_INHERIT:       return simpleInstruction("OP_INHERIT", offset);
   case OP_METHOD:        return constantInstruction("OP_METHOD", chunk, offset);
+  case OP_METHOD_LONG: return constantLongInstruction("OP_METHOD_LONG", chunk, offset);
   case OP_USE:           return constantInstruction("OP_USE", chunk, offset);
+  case OP_USE_LONG: return constantLongInstruction("OP_USE_LONG", chunk, offset);
   case OP_TRY:           return jumpInstruction("OP_TRY", 1, chunk, offset);
   case OP_CATCH:         return simpleInstruction("OP_CATCH", offset);
   case OP_END_TRY:       return simpleInstruction("OP_END_TRY", offset);
   case OP_INTERFACE:     return constantInstruction("OP_INTERFACE", chunk, offset);
+  case OP_INTERFACE_LONG: return constantLongInstruction("OP_INTERFACE_LONG", chunk, offset);
   case OP_TRAIT:         return constantInstruction("OP_TRAIT", chunk, offset);
+  case OP_TRAIT_LONG: return constantLongInstruction("OP_TRAIT_LONG", chunk, offset);
   case OP_IMPLEMENT:     return simpleInstruction("OP_IMPLEMENT", offset);
   case OP_INTENT: {
     if (offset + 5 >= chunk->count) return chunk->count;
     printf("%-16s %4d\n", "OP_INTENT", chunk->code[offset + 1]);
     return offset + 6;
   }
+  case OP_INTENT_LONG: {
+    if (offset + 7 >= chunk->count) return chunk->count;
+    uint32_t cidx = (uint32_t)chunk->code[offset + 1] | ((uint32_t)chunk->code[offset + 2] << 8) | ((uint32_t)chunk->code[offset + 3] << 16);
+    printf("%-16s %4u\n", "OP_INTENT_LONG", cidx);
+    return offset + 8;
+  }
   case OP_RESOLVER: {
     if (offset + 5 >= chunk->count) return chunk->count;
     printf("%-16s %4d\n", "OP_RESOLVER", chunk->code[offset + 1]);
     return offset + 6;
+  }
+  case OP_RESOLVER_LONG: {
+    if (offset + 7 >= chunk->count) return chunk->count;
+    uint32_t nameIdx = (uint32_t)chunk->code[offset + 1] | ((uint32_t)chunk->code[offset + 2] << 8) | ((uint32_t)chunk->code[offset + 3] << 16);
+    printf("%-16s %4u\n", "OP_RESOLVER_LONG", nameIdx);
+    return offset + 8;
   }
   case OP_MAKE_FOREIGN:  return simpleInstruction("OP_MAKE_FOREIGN", offset);
   case OP_MAKE_TENSOR: {
@@ -228,7 +276,9 @@ int disassembleInstruction(Chunk *chunk, int offset) {
   }
   case OP_UNWRAP:        return simpleInstruction("OP_UNWRAP", offset);
   case OP_CONTEXT:       return constantInstruction("OP_CONTEXT", chunk, offset);
+  case OP_CONTEXT_LONG: return constantLongInstruction("OP_CONTEXT_LONG", chunk, offset);
   case OP_LAYER:         return constantInstruction("OP_LAYER", chunk, offset);
+  case OP_LAYER_LONG: return constantLongInstruction("OP_LAYER_LONG", chunk, offset);
   case OP_ACTIVATE:      return simpleInstruction("OP_ACTIVATE", offset);
   case OP_END_ACTIVATE:  return simpleInstruction("OP_END_ACTIVATE", offset);
   case OP_HALT:          return simpleInstruction("OP_HALT", offset);

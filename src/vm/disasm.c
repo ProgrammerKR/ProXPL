@@ -171,11 +171,20 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_GET_GLOBAL:
                 offset = constant_instruction("OP_GET_GLOBAL", chunk, offset);
                 break;
+            case OP_GET_GLOBAL_LONG:
+                offset = constant_long_instruction("OP_GET_GLOBAL_LONG", chunk, offset);
+                break;
             case OP_DEFINE_GLOBAL:
                 offset = constant_instruction("OP_DEFINE_GLOBAL", chunk, offset);
                 break;
+            case OP_DEFINE_GLOBAL_LONG:
+                offset = constant_long_instruction("OP_DEFINE_GLOBAL_LONG", chunk, offset);
+                break;
             case OP_SET_GLOBAL:
                 offset = constant_instruction("OP_SET_GLOBAL", chunk, offset);
+                break;
+            case OP_SET_GLOBAL_LONG:
+                offset = constant_long_instruction("OP_SET_GLOBAL_LONG", chunk, offset);
                 break;
             case OP_GET_UPVALUE:
                 offset = byte_instruction("OP_GET_UPVALUE", chunk, offset);
@@ -186,11 +195,20 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_GET_PROPERTY:
                 offset = constant_instruction("OP_GET_PROPERTY", chunk, offset);
                 break;
+            case OP_GET_PROPERTY_LONG:
+                offset = constant_long_instruction("OP_GET_PROPERTY_LONG", chunk, offset);
+                break;
             case OP_SET_PROPERTY:
                 offset = constant_instruction("OP_SET_PROPERTY", chunk, offset);
                 break;
+            case OP_SET_PROPERTY_LONG:
+                offset = constant_long_instruction("OP_SET_PROPERTY_LONG", chunk, offset);
+                break;
             case OP_GET_SUPER:
                 offset = constant_instruction("OP_GET_SUPER", chunk, offset);
+                break;
+            case OP_GET_SUPER_LONG:
+                offset = constant_long_instruction("OP_GET_SUPER_LONG", chunk, offset);
                 break;
             case OP_EQUAL:
                 offset = simple_instruction("OP_EQUAL", offset);
@@ -277,6 +295,31 @@ void disasm_chunk(const Chunk *chunk) {
                     offset = (size_t)chunk->count;
                     break;
                 }
+            case OP_CLOSURE_LONG: {
+                if (offset + 3 >= (size_t)chunk->count) {
+                    printf("OP_CLOSURE_LONG <truncated>\n");
+                    offset = (size_t)chunk->count;
+                    break;
+                }
+                offset++;
+                uint32_t constant = (uint32_t)chunk->code[offset] |
+                                    ((uint32_t)chunk->code[offset + 1] << 8) |
+                                    ((uint32_t)chunk->code[offset + 2] << 16);
+                offset += 3;
+                Value cval = consttable_get(chunk, constant);
+                printf("%-16s %4u ", "OP_CLOSURE_LONG", constant);
+                print_value(cval);
+                printf("\n");
+                if (IS_OBJ(cval) && IS_FUNCTION(cval)) {
+                    ObjFunction* fn = AS_FUNCTION(cval);
+                    for (int j = 0; j < fn->upvalueCount && offset + 1 < (size_t)chunk->count; j++) {
+                        int isLocal = chunk->code[offset++];
+                        int index = chunk->code[offset++];
+                        printf("%04zu    |                     %s %d\n", offset - 2, isLocal ? "local" : "upvalue", index);
+                    }
+                }
+                break;
+            }
                 offset++;
                 uint8_t constant = chunk->code[offset++];
                 Value cval = consttable_get(chunk, constant);
@@ -302,14 +345,23 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_CLASS:
                 offset = constant_instruction("OP_CLASS", chunk, offset);
                 break;
+            case OP_CLASS_LONG:
+                offset = constant_long_instruction("OP_CLASS_LONG", chunk, offset);
+                break;
             case OP_INHERIT:
                 offset = simple_instruction("OP_INHERIT", offset);
                 break;
             case OP_METHOD:
                 offset = constant_instruction("OP_METHOD", chunk, offset);
                 break;
+            case OP_METHOD_LONG:
+                offset = constant_long_instruction("OP_METHOD_LONG", chunk, offset);
+                break;
             case OP_USE:
                 offset = constant_instruction("OP_USE", chunk, offset);
+                break;
+            case OP_USE_LONG:
+                offset = constant_long_instruction("OP_USE_LONG", chunk, offset);
                 break;
             case OP_TRY:
                 offset = jump_instruction("OP_TRY", 1, chunk, offset);
@@ -326,8 +378,14 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_CONTEXT:
                 offset = constant_instruction("OP_CONTEXT", chunk, offset);
                 break;
+            case OP_CONTEXT_LONG:
+                offset = constant_long_instruction("OP_CONTEXT_LONG", chunk, offset);
+                break;
             case OP_LAYER:
                 offset = constant_instruction("OP_LAYER", chunk, offset);
+                break;
+            case OP_LAYER_LONG:
+                offset = constant_long_instruction("OP_LAYER_LONG", chunk, offset);
                 break;
             case OP_ACTIVATE:
                 offset = simple_instruction("OP_ACTIVATE", offset);
@@ -338,8 +396,14 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_INTERFACE:
                 offset = constant_instruction("OP_INTERFACE", chunk, offset);
                 break;
+            case OP_INTERFACE_LONG:
+                offset = constant_long_instruction("OP_INTERFACE_LONG", chunk, offset);
+                break;
             case OP_TRAIT:
                 offset = constant_instruction("OP_TRAIT", chunk, offset);
+                break;
+            case OP_TRAIT_LONG:
+                offset = constant_long_instruction("OP_TRAIT_LONG", chunk, offset);
                 break;
             case OP_IMPLEMENT:
                 offset = simple_instruction("OP_IMPLEMENT", offset);
@@ -351,6 +415,18 @@ void disasm_chunk(const Chunk *chunk) {
                 } else {
                     printf("%-16s %4d\n", "OP_INTENT", chunk->code[offset + 1]);
                     offset += 6;
+                }
+                break;
+            case OP_INTENT_LONG:
+                if (offset + 7 >= (size_t)chunk->count) {
+                    printf("%-16s <truncated>\n", "OP_INTENT_LONG");
+                    offset = (size_t)chunk->count;
+                } else {
+                    uint32_t cidx = (uint32_t)chunk->code[offset + 1] |
+                                    ((uint32_t)chunk->code[offset + 2] << 8) |
+                                    ((uint32_t)chunk->code[offset + 3] << 16);
+                    printf("%-16s %4u\n", "OP_INTENT_LONG", cidx);
+                    offset += 8;
                 }
                 break;
             case OP_RESOLVER: {
@@ -365,6 +441,25 @@ void disasm_chunk(const Chunk *chunk) {
                     printf("%-16s %4d patterns=%u\n", "OP_RESOLVER",
                            chunk->code[offset + 1], patCount);
                     offset += 10 + (size_t)patCount * 4;
+                    if (offset > (size_t)chunk->count) offset = (size_t)chunk->count;
+                }
+                break;
+            }
+            case OP_RESOLVER_LONG: {
+                if (offset + 11 >= (size_t)chunk->count) {
+                    printf("%-16s <truncated>\n", "OP_RESOLVER_LONG");
+                    offset = (size_t)chunk->count;
+                } else {
+                    uint32_t nameIdx = (uint32_t)chunk->code[offset + 1] |
+                                       ((uint32_t)chunk->code[offset + 2] << 8) |
+                                       ((uint32_t)chunk->code[offset + 3] << 16);
+                    uint32_t patCount = (uint32_t)chunk->code[offset + 8] |
+                        ((uint32_t)chunk->code[offset + 9] << 8) |
+                        ((uint32_t)chunk->code[offset + 10] << 16) |
+                        ((uint32_t)chunk->code[offset + 11] << 24);
+                    printf("%-16s %4u patterns=%u\n", "OP_RESOLVER_LONG",
+                           nameIdx, patCount);
+                    offset += 12 + (size_t)patCount * 4;
                     if (offset > (size_t)chunk->count) offset = (size_t)chunk->count;
                 }
                 break;

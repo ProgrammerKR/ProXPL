@@ -31,6 +31,8 @@
 #include "value.h"
 #include "vm.h"
 
+extern VM vm; /* global VM backing copyString for LONG-operand cases */
+
 static int testsRun = 0;
 static int testsFailed = 0;
 
@@ -62,6 +64,7 @@ static bool verifies(const uint8_t* code, int count, const Value* constants, int
 
 int main(void) {
     printf("verifier_test: bytecode verifier unit tests\n");
+    initVM(&vm);
 
     /* --- Well-formed chunks must be accepted --- */
     {
@@ -245,6 +248,95 @@ int main(void) {
         expect("OP_RESOLVER bad target constant rejected", !verifyChunk(&chunk, "verifier_test"));
         freeChunk(&chunk);
     }
+
+
+    /* --- Long-form constant operands (24-bit pool indices) --- */
+    {
+        Value constants[301];
+        for (int i = 0; i < 301; i++) {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "k%d", i);
+            constants[i] = OBJ_VAL(copyString(buf, (int)strlen(buf)));
+        }
+        /* index 300 little-endian: 44 | 1<<8 | 0<<16 */
+        uint8_t code[] = {OP_GET_GLOBAL_LONG, 44, 1, 0, OP_POP, OP_NIL, OP_RETURN};
+        expect("OP_GET_GLOBAL_LONG index 300 accepted",
+               verifies(code, (int)sizeof(code), constants, 301));
+    }
+    {
+        Value constants[] = {NUMBER_VAL(1.0), NUMBER_VAL(2.0)};
+        uint8_t code[] = {OP_GET_GLOBAL_LONG, 44, 1, 0, OP_POP, OP_NIL, OP_RETURN};
+        expect("OP_GET_GLOBAL_LONG out-of-range index rejected",
+               !verifies(code, (int)sizeof(code), constants, 2));
+    }
+    {
+        Value constants[301];
+        for (int i = 0; i < 301; i++) constants[i] = NUMBER_VAL((double)i);
+        uint8_t code[] = {OP_GET_GLOBAL_LONG, 44, 1, 0, OP_POP, OP_NIL, OP_RETURN};
+        expect("OP_GET_GLOBAL_LONG non-string constant rejected",
+               !verifies(code, (int)sizeof(code), constants, 301));
+    }
+    {
+        uint8_t code[] = {OP_GET_GLOBAL_LONG, 44, 1};
+        expect("OP_GET_GLOBAL_LONG truncated operand rejected",
+               !verifies(code, (int)sizeof(code), NULL, 0));
+    }
+    {
+        Value constants[301];
+        for (int i = 0; i < 301; i++) {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "g%d", i);
+            constants[i] = OBJ_VAL(copyString(buf, (int)strlen(buf)));
+        }
+        uint8_t code[] = {OP_NIL, OP_DEFINE_GLOBAL_LONG, 44, 1, 0, OP_NIL, OP_RETURN};
+        expect("OP_DEFINE_GLOBAL_LONG index 300 accepted",
+               verifies(code, (int)sizeof(code), constants, 301));
+    }
+    {
+        /* Function constant at index 300 with a well-formed body. */
+        ObjFunction* fn = (ObjFunction*)calloc(1, sizeof(ObjFunction));
+        fn->obj.type = OBJ_FUNCTION;
+        fn->arity = 0;
+        fn->upvalueCount = 0;
+        initChunk(&fn->chunk);
+        writeChunk(&fn->chunk, OP_NIL, 1);
+        writeChunk(&fn->chunk, OP_RETURN, 1);
+        Value constants[301];
+        for (int i = 0; i < 300; i++) constants[i] = NUMBER_VAL((double)i);
+        constants[300] = OBJ_VAL(fn);
+        uint8_t code[] = {OP_CLOSURE_LONG, 44, 1, 0, OP_POP, OP_NIL, OP_RETURN};
+        expect("OP_CLOSURE_LONG index 300 accepted",
+               verifies(code, (int)sizeof(code), constants, 301));
+        freeChunk(&fn->chunk);
+        free(fn);
+    }
+    {
+        Value constants[301];
+        for (int i = 0; i < 301; i++) constants[i] = NUMBER_VAL((double)i);
+        uint8_t code[] = {OP_CLOSURE_LONG, 44, 1, 0, OP_POP, OP_NIL, OP_RETURN};
+        expect("OP_CLOSURE_LONG non-function constant rejected",
+               !verifies(code, (int)sizeof(code), constants, 301));
+    }
+    {
+        /* OP_RESOLVER_LONG layout: name idx 300 (3 LE bytes), target
+         * idx 299 (4 LE bytes), zero patterns. OP_NIL supplies the
+         * handler placeholder the instruction pops. */
+        Value constants[301];
+        for (int i = 0; i < 301; i++) {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "r%d", i);
+            constants[i] = OBJ_VAL(copyString(buf, (int)strlen(buf)));
+        }
+        uint8_t code[] = {OP_NIL,
+                          OP_RESOLVER_LONG, 44, 1, 0,
+                          43, 1, 0, 0,
+                          0, 0, 0, 0,
+                          OP_POP, OP_NIL, OP_RETURN};
+        expect("OP_RESOLVER_LONG layout accepted",
+               verifies(code, (int)sizeof(code), constants, 301));
+    }
+
+    freeVM(&vm);
 
     printf("verifier_test: %d run, %d failed\n", testsRun, testsFailed);
     return testsFailed == 0 ? 0 : 1;

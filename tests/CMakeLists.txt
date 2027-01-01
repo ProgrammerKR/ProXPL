@@ -59,6 +59,18 @@ macro(add_prox_script_suite SUITE_NAME SUITE_DIR LABEL_NAME)
             continue()
         endif()
 
+        # test_net_http.prox needs its loopback HTTP fixture
+        # (tests/integration/http_echo_server.py) started and its
+        # ephemeral port passed as argv[2]. tests/run_all_tests.sh
+        # provisions that fixture; under plain CTest the test
+        # could only SKIP-pass without testing anything, so it is
+        # not registered here. The script exits nonzero when run
+        # without a fixture port, so no other harness can
+        # false-pass it either.
+        if(TEST_NAME STREQUAL "test_net_http")
+            continue()
+        endif()
+
         set(TEST_IDENTIFIER "${SUITE_NAME}_${TEST_NAME}")
         if(TEST_NAME STREQUAL "repro_input" OR TEST_NAME STREQUAL "repro_import")
             add_test(NAME "${TEST_IDENTIFIER}"
