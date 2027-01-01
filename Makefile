@@ -2,14 +2,28 @@
 # Complete build system for the C-based ProXPL interpreter
 
 CC = gcc
-CFLAGS = -Wall -Wextra -Wno-unused-parameter -Wpedantic -std=c99 -O2 -Iinclude -Isrc -Isrc/pxcf/include -Isrc/pxcf/src
+CFLAGS = -Wall -Wextra -Wno-unused-parameter -Wpedantic -std=c99 -O2 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Iinclude -Isrc -Isrc/pxcf/include -Isrc/pxcf/src
 LDFLAGS = -lm
+
+# LibFFI (src/runtime/ffi_bridge.c): auto-detected like CMake. When
+# ffi.h is available, the FFI bridge is compiled against libffi;
+# otherwise callForeign() is a stub that reports FFI as unavailable
+# (the script runner detects the stub string and skips ffi_test).
+# Override with PROX_NO_LIBFFI=1 to force the stub build.
+ifeq ($(PROX_NO_LIBFFI),)
+  ifneq ($(shell printf '#include <ffi.h>\nint main(void){return 0;}' | $(CC) -x c - -lffi -o /dev/null >/dev/null 2>&1 && echo yes),)
+    CFLAGS += -DUSE_LIBFFI
+    LDFLAGS += -lffi
+  endif
+endif
 TARGET = prox
 SRCDIR = .
 INCDIR = include
 OBJDIR = build/obj
 
 # All source files (matching CMakeLists core sources)
+# NOTE: src/protos/vm_register.c is a standalone prototype with its own main();
+# it is deliberately excluded or the interpreter link fails with duplicate main.
 SOURCES = src/main.c \
           src/proxpl_api.c \
           src/pxcf/src/error.c \
@@ -36,7 +50,6 @@ SOURCES = src/main.c \
           src/prm/builder.c \
           src/prm/manifest.c \
           src/prm/commands/cmd_core.c \
-          src/protos/vm_register.c \
           src/runtime/vm.c \
           src/runtime/chunk.c \
           src/runtime/compiler.c \
@@ -92,6 +105,8 @@ all: $(TARGET)
 # Create object directory structure
 $(OBJDIR):
 	@mkdir -p $(OBJDIR)
+
+$(OBJDIR)/.stamp: $(OBJDIR)
 	@touch $(OBJDIR)/.stamp
 
 # Link the executable

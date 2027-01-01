@@ -8,7 +8,6 @@ set "TMP=%~dp0temp"
 clang -O3 -o build/proxpl.exe -static -fms-runtime-lib=static -Iinclude -Isrc -Isrc/pxcf/include -Isrc/pxcf/src -D_CRT_SECURE_NO_WARNINGS -DPROX_STATIC ^
  src/main.c ^
  src/proxpl_api.c ^
- src/protos/vm_register.c ^
  src/compiler/lexer/scanner.c ^
  src/compiler/parser/ast.c ^
  src/compiler/parser/parser.c ^

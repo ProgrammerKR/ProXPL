@@ -226,7 +226,7 @@ char* formatSource(const char* source, const FormatConfig* config) {
 static bool isDirectory(const char* path) {
     struct stat s;
     if (stat(path, &s) == 0) {
-        return (s.st_mode & S_IFDIR) != 0;
+        return S_ISDIR(s.st_mode) != 0;
     }
     return false;
 }
