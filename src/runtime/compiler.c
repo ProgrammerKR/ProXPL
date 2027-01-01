@@ -268,7 +268,11 @@ static void binary(bool canAssign) {
   (void)canAssign;
   PxTokenType operatorType = compParser.previous.type;
   ParseRule* rule = getRule(operatorType);
-  parsePrecedence((Precedence)(rule->precedence + 1));
+  // `**` is right-associative (2**3**2 == 2**(3**2)); all other
+  // binary operators here are left-associative (+1 skips peers).
+  Precedence rhsPrec = (Precedence)(rule->precedence +
+      (operatorType == TOKEN_STAR_STAR ? 0 : 1));
+  parsePrecedence(rhsPrec);
 
   switch (operatorType) {
     case TOKEN_EQUAL_EQUAL:   emitByte(OP_EQUAL); break;
@@ -281,6 +285,8 @@ static void binary(bool canAssign) {
     case TOKEN_MINUS:         emitByte(OP_SUBTRACT); break;
     case TOKEN_STAR:          emitByte(OP_MULTIPLY); break;
     case TOKEN_SLASH:         emitByte(OP_DIVIDE); break;
+    case TOKEN_PERCENT:       emitByte(OP_MODULO); break;
+    case TOKEN_STAR_STAR:     emitByte(OP_POWER); break;
     default: return; // Unreachable.
   }
 }
@@ -375,6 +381,8 @@ ParseRule rules[] = {
   [TOKEN_SEMICOLON]     = {NULL,     NULL,   PREC_NONE},
   [TOKEN_SLASH]         = {NULL,     binary, PREC_FACTOR},
   [TOKEN_STAR]          = {NULL,     binary, PREC_FACTOR},
+  [TOKEN_PERCENT]       = {NULL,     binary, PREC_FACTOR},
+  [TOKEN_STAR_STAR]     = {NULL,     binary, PREC_FACTOR},
   [TOKEN_BANG]          = {unary,    NULL,   PREC_NONE},
   [TOKEN_BANG_EQUAL]    = {NULL,     binary, PREC_EQUALITY},
   [TOKEN_EQUAL]         = {NULL,     NULL,   PREC_NONE},

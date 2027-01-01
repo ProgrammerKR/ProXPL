@@ -356,6 +356,7 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
             else if (strcmp(expr->as.binary.operator, ">") == 0) writeChunk(gen->chunk, OP_GREATER, expr->line);
             else if (strcmp(expr->as.binary.operator, ">=") == 0) writeChunk(gen->chunk, OP_GREATER_EQUAL, expr->line);
             else if (strcmp(expr->as.binary.operator, "%") == 0) writeChunk(gen->chunk, OP_MODULO, expr->line);
+            else if (strcmp(expr->as.binary.operator, "**") == 0) writeChunk(gen->chunk, OP_POWER, expr->line);
             else if (strcmp(expr->as.binary.operator, "&") == 0) writeChunk(gen->chunk, OP_BIT_AND, expr->line);
             else if (strcmp(expr->as.binary.operator, "|") == 0) writeChunk(gen->chunk, OP_BIT_OR, expr->line);
             else if (strcmp(expr->as.binary.operator, "^") == 0) writeChunk(gen->chunk, OP_BIT_XOR, expr->line);

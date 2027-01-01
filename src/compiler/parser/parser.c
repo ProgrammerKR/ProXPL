@@ -1761,13 +1761,31 @@ static Expr *term(Parser *p) {
   return expr;
 }
 
-static Expr *factor(Parser *p) {
+// Power binds tighter than the other factor operators and is
+// right-associative: 2**3**2 == 2**(3**2) == 512, while
+// 2*3**2 == 2*(3**2) == 18. (It previously shared factor's
+// left-associative loop — and emitted no opcode at all.)
+static Expr *power(Parser *p) {
   Expr *expr = unary(p);
 
-  while (match(p, 5, TOKEN_SLASH, TOKEN_STAR, TOKEN_PERCENT, TOKEN_STAR_STAR, TOKEN_AT)) {
+  if (match(p, 1, TOKEN_STAR_STAR)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
-    Expr *right = unary(p);
+    Expr *right = power(p);
+    expr = createBinaryExpr(expr, opStr, right, op.line, 0);
+    free(opStr);
+  }
+
+  return expr;
+}
+
+static Expr *factor(Parser *p) {
+  Expr *expr = power(p);
+
+  while (match(p, 4, TOKEN_SLASH, TOKEN_STAR, TOKEN_PERCENT, TOKEN_AT)) {
+    Token op = previous(p);
+    char *opStr = tokenToString(op);
+    Expr *right = power(p);
     expr = createBinaryExpr(expr, opStr, right, op.line, 0);
     free(opStr);
   }

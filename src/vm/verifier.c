@@ -301,6 +301,7 @@ static int decodeInstruction(Verifier* v, int ip) {
         case OP_MULTIPLY:
         case OP_DIVIDE:
         case OP_MODULO:
+        case OP_POWER:
         case OP_BIT_AND:
         case OP_BIT_OR:
         case OP_BIT_XOR:

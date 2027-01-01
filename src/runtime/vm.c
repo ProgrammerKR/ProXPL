@@ -573,6 +573,7 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       [OP_RESOLVER] = &&DO_OP_RESOLVER,
       [OP_MAKE_FOREIGN] = &&DO_OP_MAKE_FOREIGN,
       [OP_MODULO] = &&DO_OP_MODULO,
+      [OP_POWER] = &&DO_OP_POWER,
       [OP_BIT_AND] = &&DO_OP_BIT_AND,
       [OP_BIT_OR] = &&DO_OP_BIT_OR,
       [OP_BIT_XOR] = &&DO_OP_BIT_XOR,
@@ -1888,6 +1889,31 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       DISPATCH();
   }
   
+  CASE_OP(OP_POWER) {
+      if (IS_NUMBER(stackTop[-1]) && IS_NUMBER(stackTop[-2])) {
+          double b = AS_NUMBER(*(--stackTop));
+          double a = AS_NUMBER(*(--stackTop));
+          PUSH(NUMBER_VAL(pow(a, b)));
+      } else if (IS_INSTANCE(stackTop[-2])) {
+          STORE_FRAME();
+          if (checkInstanceOperator(pvm, stackTop[-2], "operator**")) {
+              ObjString* opStr = copyString("operator**", 10);
+              if (!invoke(opStr, 1, pvm)) {
+                  return INTERPRET_RUNTIME_ERROR;
+              }
+              LOAD_FRAME();
+          } else {
+              runtimeError(pvm, "Operands must be numbers.");
+              return INTERPRET_RUNTIME_ERROR;
+          }
+      } else {
+          STORE_FRAME();
+          runtimeError(pvm, "Operands must be numbers.");
+          return INTERPRET_RUNTIME_ERROR;
+      }
+      DISPATCH();
+  }
+
   CASE_OP(OP_MODULO) {
       if (IS_NUMBER(stackTop[-1]) && IS_NUMBER(stackTop[-2])) {
           double b = AS_NUMBER(*(--stackTop));

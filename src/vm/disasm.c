@@ -216,6 +216,9 @@ void disasm_chunk(const Chunk *chunk) {
             case OP_MODULO:
                 offset = simple_instruction("OP_MODULO", offset);
                 break;
+            case OP_POWER:
+                offset = simple_instruction("OP_POWER", offset);
+                break;
             case OP_BIT_AND:
                 offset = simple_instruction("OP_BIT_AND", offset);
                 break;
