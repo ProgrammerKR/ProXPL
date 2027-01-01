@@ -93,6 +93,7 @@ SOURCES = src/main.c \
           src/utils/sha256.c \
           src/vm/bytecode.c \
           src/vm/disasm.c \
+          src/vm/verifier.c \
           src/vm/vm_core_opt.c \
           src/vm/vm_dispatch.c
 

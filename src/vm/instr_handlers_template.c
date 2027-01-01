@@ -38,7 +38,7 @@ typedef struct VMState {
 static inline void handler_push(VMState *vm, Value v) {
     if (vm->sp >= OPERAND_STACK_MAX) {
         fprintf(stderr, "Stack overflow\n");
-        exit(1);
+        return; /* drop the value; never exit() from a push helper */
     }
     vm->stack[vm->sp++] = v;
 }

@@ -80,6 +80,7 @@ SOURCES = main.c \
           utils/file_utils.c \
           vm/bytecode.c \
           vm/disasm.c \
+          vm/verifier.c \
           vm/vm_core_opt.c \
           vm/vm_dispatch.c
 

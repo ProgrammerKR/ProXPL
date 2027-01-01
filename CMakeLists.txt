@@ -124,16 +124,19 @@ if(WIN32)
         endif()
     endif()
 else()
-    # LLVM is required on Unix platforms
-    find_package(LLVM CONFIG REQUIRED)
+    # LLVM was previously REQUIRED on Unix, which made no-LLVM builds
+    # impossible even though backend_llvm.cpp is compiled only when
+    # LLVM is found. Auto-detect instead; pass -DPROX_REQUIRE_LLVM=ON
+    # to restore hard failure when LLVM is absent.
+    option(PROX_REQUIRE_LLVM "Fail configuration if LLVM is not found" OFF)
+    find_package(LLVM CONFIG QUIET)
+    if(NOT LLVM_FOUND AND PROX_REQUIRE_LLVM)
+        message(FATAL_ERROR "LLVM not found! Please install LLVM and set LLVM_DIR (or configure with PROX_REQUIRE_LLVM=OFF).")
+    endif()
 endif()
 
 if(NOT LLVM_FOUND)
-    if(WIN32)
-        message(WARNING "LLVM not found. Building without LLVM backend support on Windows.")
-    else()
-        message(FATAL_ERROR "LLVM not found! Please install LLVM and set LLVM_DIR.")
-    endif()
+    message(WARNING "LLVM not found. Building without LLVM backend support (the interpreter/VM do not require it).")
 else()
     # Ensure LLVM_INCLUDE_DIRS is set (sometimes it's LLVM_INCLUDE_DIR)
     if(NOT LLVM_INCLUDE_DIRS AND LLVM_INCLUDE_DIR)
@@ -241,8 +244,8 @@ list(APPEND LIB_SOURCES ${LIB_SOURCES_CPP})
 list(REMOVE_ITEM LIB_SOURCES 
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vm/vm_v2.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/vm/vm_register.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/instr_handlers_template.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/protos/vm_register.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vm/instr_handlers_template.c"
 )
 
 # Define the core library that all tools link against
@@ -263,6 +266,17 @@ endif()
 # Link mimalloc
 target_link_libraries(prox_core PUBLIC mimalloc-static)
 
+if(UNIX)
+    # System libraries prox_core itself depends on (threads in the
+    # scheduler, dlopen in importer/FFI, libm throughout the VM).
+    # These must be PUBLIC here so every consumer of prox_core
+    # (proxpl, prm, and the C test executables) inherits them. They
+    # were previously PRIVATE on the executables only, so test
+    # executables failed to link (undefined fmod/pow/...) whenever
+    # they happened to relink.
+    target_link_libraries(prox_core PUBLIC pthread dl m)
+endif()
+
 # Aggressive optimizations for GCC/Clang in Release mode
 if(NOT MSVC)
     target_compile_options(prox_core PRIVATE $<$<CONFIG:Release>:-O3 -flto>)
@@ -280,10 +294,16 @@ add_executable(proxpl src/main.c)
 target_link_libraries(proxpl PRIVATE prox_core)
 
 if(UNIX)
-    if(APPLE)
-        target_link_libraries(proxpl PRIVATE pthread dl z)
-    else()
-        target_link_libraries(proxpl PRIVATE pthread dl z tinfo)
+    # pthread/dl/m come PUBLIC via prox_core (see above). z/tinfo are
+    # LLVM backend dependencies only: linking them unconditionally
+    # broke no-LLVM builds on minimal systems without zlib/ncurses dev
+    # packages.
+    if(LLVM_FOUND)
+        if(APPLE)
+            target_link_libraries(proxpl PRIVATE z)
+        else()
+            target_link_libraries(proxpl PRIVATE z tinfo)
+        endif()
     endif()
 endif()
 
@@ -299,10 +319,13 @@ target_link_libraries(llvm_gen_test PRIVATE prox_core)
 add_executable(prm tools/prm_main.c)
 target_link_libraries(prm PRIVATE prox_core)
 if(UNIX)
-    if(APPLE)
-        target_link_libraries(prm PRIVATE pthread dl z)
-    else()
-        target_link_libraries(prm PRIVATE pthread dl z tinfo)
+    # pthread/dl/m via prox_core PUBLIC (see above).
+    if(LLVM_FOUND)
+        if(APPLE)
+            target_link_libraries(prm PRIVATE z)
+        else()
+            target_link_libraries(prm PRIVATE z tinfo)
+        endif()
     endif()
 endif()
 

@@ -39,6 +39,7 @@ clang -O3 -o build/proxpl.exe -static -fms-runtime-lib=static -Iinclude -Isrc -I
  src/runtime/llvm_runtime.c ^
  src/vm/bytecode.c ^
  src/vm/disasm.c ^
+ src/vm/verifier.c ^
  src/vm/vm_core_opt.c ^
  src/vm/vm_dispatch.c ^
  src/utils/error_report.c ^

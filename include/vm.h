@@ -89,6 +89,10 @@ void trackSource(VM* vm, char* source);
 InterpretResult interpret(VM* vm, const char* source);
 InterpretResult interpretChunk(VM* vm, Chunk* chunk);
 InterpretResult interpretAST(VM* vm, StmtList* statements);
+/* Bytecode verifier (src/vm/verifier.c): validates a chunk/function
+   before execution. Returns false and prints a diagnostic on failure. */
+bool verifyChunk(Chunk* chunk, const char* sourceName);
+bool verifyFunction(ObjFunction* function, const char* sourceName);
 void push(VM* vm, Value value);
 Value pop(VM* vm);
 Value peek(VM* vm, int distance);

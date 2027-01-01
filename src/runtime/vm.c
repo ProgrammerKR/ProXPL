@@ -27,6 +27,7 @@
 #include "../include/scanner.h"
 #include "../include/parser.h"
 #include "../include/optimizer.h"
+#include "../include/type_checker.h"
 
 
 VM vm;
@@ -95,7 +96,15 @@ void trackSource(VM* pvm, char* source) {
     if (pvm->sourceCount + 1 > pvm->sourceCapacity) {
         int oldCapacity = pvm->sourceCapacity;
         pvm->sourceCapacity = oldCapacity < 8 ? 8 : oldCapacity * 2;
-        pvm->sourceFiles = (char**)realloc(pvm->sourceFiles, sizeof(char*) * pvm->sourceCapacity);
+        char** grown = (char**)realloc(pvm->sourceFiles, sizeof(char*) * pvm->sourceCapacity);
+        if (!grown) {
+            // Allocation failure is unrecoverable here (no error channel
+            // in this API), but fail explicitly instead of dereferencing
+            // NULL on the next line.
+            fprintf(stderr, "Fatal Error: Out of memory tracking source file.\n");
+            exit(1);
+        }
+        pvm->sourceFiles = grown;
     }
     pvm->sourceFiles[pvm->sourceCount++] = source;
 }
@@ -189,8 +198,14 @@ void push(VM* pvm, Value value) {
   if (pvm->stackTop >= pvm->stack + STACK_MAX) {
       // NOTE: Most stack checks now happen via the PUSH macro in run()
       // to allow recoverable errors. This function remains for external use.
-      fprintf(stderr, "Fatal Runtime Error: Value stack overflow in push().\n");
-      exit(1); // CRITICAL: Prevent memory corruption
+      // Route through runtimeError() instead of exit(1): if a try handler
+      // is active it longjmps there and never returns here; otherwise the
+      // stack is reset, hadRuntimeError is set, and the value is dropped
+      // rather than corrupting memory or killing the host process.
+      // (runtimeError's own push of the error message is safe: it first
+      // resets stackTop to at most stack + STACK_MAX - 1.)
+      runtimeError(pvm, "Stack overflow.");
+      return;
   }
   *pvm->stackTop = value;
   pvm->stackTop++;
@@ -198,14 +213,24 @@ void push(VM* pvm, Value value) {
 
 Value pop(VM* pvm) {
   if (pvm->stackTop <= pvm->stack) {
-      fprintf(stderr, "Fatal Runtime Error: Value stack underflow in pop().\n");
-      exit(1);
+      // Recoverable: report and yield nil instead of terminating the
+      // process. Callers that pop speculatively (stdlib natives) get a
+      // defined value; hadRuntimeError marks the failure.
+      runtimeError(pvm, "Stack underflow.");
+      return NIL_VAL;
   }
   pvm->stackTop--;
   return *pvm->stackTop;
 }
 
 Value peek(VM* pvm, int distance) {
+  // Defensive bounds check: malformed bytecode paths and speculative
+  // pops must never read outside the value stack. Valid programs
+  // always peek within bounds, so the nil fallback is unreachable
+  // for compiler-generated code (which the bytecode verifier checks).
+  if (distance < 0 || pvm->stackTop - 1 - distance < pvm->stack) {
+      return NIL_VAL;
+  }
   return pvm->stackTop[-1 - distance];
 }
 
@@ -1703,6 +1728,25 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
           // Step 3: Optimize AST
           optimizeAST(modStmts);
 
+          // Step 3b: Type check (matches the runFile pipeline in
+          // main.c). Module files previously skipped this step, so
+          // type errors in libraries surfaced as confusing runtime
+          // failures -- or, for wrong-arity calls, not at all.
+          {
+              TypeChecker modChecker;
+              initTypeChecker(&modChecker);
+              bool typesOk = checkTypes(&modChecker, modStmts);
+              int typeErrors = modChecker.errorCount;
+              freeTypeChecker(&modChecker);
+              if (!typesOk) {
+                  freeStmtList(modStmts);
+                  free(modTokens);
+                  runtimeError(pvm, "Type checking failed in module '%s' (%d error(s)).",
+                               pathStr->chars, typeErrors);
+                  return INTERPRET_COMPILE_ERROR;
+              }
+          }
+
           // Step 4: Generate bytecode (disable GC across compilation of unrooted chunks)
           size_t savedNextGC = pvm->nextGC;
           pvm->nextGC = (size_t)-1;
@@ -1712,6 +1756,13 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
               freeStmtList(modStmts);
               free(modTokens);
               runtimeError(pvm, "Compile error in module '%s'.", pathStr->chars);
+              return INTERPRET_COMPILE_ERROR;
+          }
+          if (!verifyFunction(function, pathStr->chars)) {
+              pvm->nextGC = savedNextGC;
+              freeStmtList(modStmts);
+              free(modTokens);
+              runtimeError(pvm, "Bytecode verification failed in module '%s'.", pathStr->chars);
               return INTERPRET_COMPILE_ERROR;
           }
           freeStmtList(modStmts);
@@ -1763,7 +1814,16 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       ObjString* bindName = copyString(lastSegment, (int)strlen(lastSegment));
       push(pvm, OBJ_VAL(bindName));
       push(pvm, moduleVal);
-      tableSet(&pvm->globals, bindName, moduleVal);
+      // Bind only real module objects. File modules (std/lib/*.prox)
+      // leave a path string (or null) in the importer table under
+      // their name; binding that would clobber the native-module
+      // binding (e.g. `json`) established by the lib file's own
+      // internal `use std.native.json`, breaking every std.lib
+      // wrapper when imported on its own. Classes/functions from lib
+      // files are globals in their own right and need no binding.
+      if (IS_MODULE(moduleVal)) {
+          tableSet(&pvm->globals, bindName, moduleVal);
+      }
       pop(pvm);
       pop(pvm);
       LOAD_FRAME();
@@ -2261,6 +2321,27 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
 }
 
 InterpretResult interpretAST(VM* pvm, StmtList* statements) {
+  // Type checking (matches the CLI pipeline in main.c runFile, which
+  // checks before calling here; embedders via proxpl_api previously
+  // skipped checking entirely). On failure the program is refused
+  // with INTERPRET_COMPILE_ERROR, same as parse/generate failures.
+  // The checker allocates only its own symbol tables (no GC objects),
+  // so it is safe before the GC-disable below. CLI runs therefore
+  // check twice (main.c, then here) -- a pure AST walk, and it keeps
+  // one enforcement point for every entry path.
+  {
+      TypeChecker checker;
+      initTypeChecker(&checker);
+      bool typesOk = checkTypes(&checker, statements);
+      int typeErrors = checker.errorCount;
+      freeTypeChecker(&checker);
+      if (!typesOk) {
+          fprintf(stderr, "[Type Error] Type checking failed with %d error(s); refusing to execute.\n",
+                  typeErrors);
+          return INTERPRET_COMPILE_ERROR;
+      }
+  }
+
   // Disable GC during compilation to prevent freeing unrooted function/constants
   size_t oldNextGC = pvm->nextGC;
   pvm->nextGC = (size_t)-1; // SIZE_MAX
@@ -2273,6 +2354,11 @@ InterpretResult interpretAST(VM* pvm, StmtList* statements) {
       return INTERPRET_COMPILE_ERROR;
   }
   
+  if (!verifyFunction(function, "interpretAST")) {
+      pvm->nextGC = oldNextGC;
+      return INTERPRET_COMPILE_ERROR;
+  }
+
   // printf("DEBUG: Generated bytecode. Function: %p\n", function);
   if (function->chunk.code == NULL) {
       fprintf(stderr, "Fatal Error: Bytecode generation produced NULL chunk code.\n");
@@ -2309,6 +2395,10 @@ InterpretResult interpret(VM* pvm, const char* source) {
   ObjFunction* function = compile(source);
   if (function == NULL) return INTERPRET_COMPILE_ERROR;
 
+  if (!verifyFunction(function, "interpret")) {
+      return INTERPRET_COMPILE_ERROR;
+  }
+
   push(pvm, OBJ_VAL(function));
   ObjClosure* closure = newClosure(function);
   pop(pvm);
@@ -2333,6 +2423,12 @@ void defineNative(VM* pvm, const char* name, NativeFn function) {
 }
 
 InterpretResult interpretChunk(VM* pvm, Chunk* chunk) {
+    // Raw chunks may come from untrusted .pxbc files: never execute
+    // unverified bytecode (see src/vm/verifier.c).
+    if (!verifyChunk(chunk, "interpretChunk")) {
+        return INTERPRET_COMPILE_ERROR;
+    }
+
     // Wrap the raw chunk into a function/closure
     ObjFunction* function = newFunction();
     function->chunk = *chunk; 

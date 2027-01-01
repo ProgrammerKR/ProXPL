@@ -33,7 +33,7 @@ typedef struct {
 } VMState;
 
 static void push_value(VMState *vm, Value v) {
-    if (vm->sp >= OPERAND_STACK_MAX) { fprintf(stderr,"stack overflow\n"); exit(1); }
+    if (vm->sp >= OPERAND_STACK_MAX) { fprintf(stderr,"stack overflow\n"); return; }
     vm->stack[vm->sp++] = v;
 }
 static Value pop_value(VMState *vm) {
