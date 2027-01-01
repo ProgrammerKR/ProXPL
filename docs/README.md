@@ -89,4 +89,4 @@ For detailed navigation, see:
 ---
 
 *Last Updated: December 2026*
-*ProXPL v1.8.0 - "Concurrency"*
+*ProXPL v1.7.0 - "Concurrency"*

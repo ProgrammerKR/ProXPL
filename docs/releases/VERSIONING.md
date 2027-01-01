@@ -1,6 +1,6 @@
 # ProXPL Versioning and Release Guide
 
-**Current Version: 1.8.0**  
+**Current Version: 1.7.0**  
 **Release Date: December 2026**
 
 This document describes the versioning strategy, semantic versioning policy, and release procedures for ProXPL.

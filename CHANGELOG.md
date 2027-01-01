@@ -2,8 +2,14 @@
 
 All notable changes to the ProXPL programming language will be documented in this file.
 
-## [1.8.0] - 2027-01-01
+## [1.7.0] - 2027-01-01
 ### Added
+- **Bytecode Verifier**: Decode pass (opcode legality, truncation, constant bounds, jump alignment, tensor/upvalue limits, handler ranges) plus CFG dataflow stack-depth propagation, run before execution in `interpret`, `interpretChunk`, `interpretAST`, and `OP_USE`. `PROXPL_NO_VERIFY=1` disables it. New `tests/vm/verifier_test.c` (18 checks).
+- **Static Type Checking Wiring**: `checkTypes` now gates the CLI (exit 65), `interpretAST` (refuses ill-typed programs), and module imports (`OP_USE` step 3b). Return annotations are matched (numeric kinds interchangeable by design), call arity/argument types are enforced, and methods no longer register as bare symbols (`suppressNextFuncDefine`). New `tests/vm/type_checker_test.c` (26 checks; upstream issue #40).
+- **Numeric Literal Typing**: Integer-spelled whole literals are `INT`; decimal/exponent spellings (`0.0`, `1e3`) and fractional values are `FLOAT` (parser records spelling in `LiteralExpr.isFloatLiteral`). Arithmetic promotion and INT→FLOAT widening already existed in the checker and now apply to literals.
+- **Per-VM Garbage Collection (upstream issue #39)**: `reallocate()`, `markObject()`/`markValue()`, and `markTable()` take the owning `VM*`; collector state (gray stack, byte accounting, next-GC threshold, re-entrancy guard) lives on the VM struct; `collectGarbage(pvm)` sweeps only that VM. Allocation macros (`ALLOCATE`/`GROW_ARRAY`/`FREE_ARRAY`/`FREE`) take the VM as first argument. New `tests/vm/gc_instance_test.c` (14 checks): two-instance accounting, collect-one-leaves-other-unaffected, stack/global roots, interleaved stress. Documented residual: `object.c` convenience constructors and `chunk.c` buffers still account to the global VM (see `gc.h`).
+- **FFI**: Union argument storage, full-width pointer returns by default, and `PROXPL_FFI_DOUBLE_RETURN=1` opt-in for double returns *and* argument marshalling (process-wide). New runtime test `tests/misc/ffi_test.prox` (auto-skipped in stub builds).
+- **Standard Library**: `collections.sort` for lists and tensors, O(1) `Queue` dequeue, shell-free `process.exec_file`/`exec_output` (fork+execvp / CreateProcessA; exit code or captured stdout, never a shell).
 - **Actors**: Synchronous `!`/`?` message passing (`OP_ACTOR_SEND`/`OP_ACTOR_REQUEST`) with `receive` handlers matched by tag, by payload type, then wildcard. Unhandled messages raise catchable exceptions; `spawn expr` parses and evaluates its operand (actor construction is already immediate; there is no fiber/scheduler).
 - **Enums & Match**: `enum` declarations desugar to static class constants (auto-numbering with explicit numeric overrides); `match` statements desugar to `switch` with equality patterns and `_` wildcard. Binder patterns and match-as-expression are documented limitations.
 - **Channels**: `Channel(capacity)` buffered queues with `!` send / `?` receive, `chan_close`/`chan_len`, and `len()` support. Full/empty synchronous operations fail loudly and catchably instead of blocking.
@@ -14,22 +20,6 @@ All notable changes to the ProXPL programming language will be documented in thi
 - **CLI**: `prox --help` prints real compiler usage; `prox inspect --ir`/`--optimized-ir` dump real SSA IR (with constant folding and dead-code elimination); honest `--ast`/`--llvm` messages. `prox --check` validates without executing (0/65/74), including `prox run --check <file>`.
 - **Printing & REPL**: Collections print recursively (`[1, "a", [2]]`); the REPL handles multi-line input with `...` continuations, auto-semicolons, and echoes bare expression results.
 - **PRM**: `prox prm <cmd>` dispatch with real `test`/`clean`/`watch`/`install`/`remove`/`list`/`update`/`outdated`/`audit`/`config`/`cache`/`link`/`unlink`/`exec`/`why`, plus a lockfile created on install and refreshed on update.
-### Fixed
-- **Parser Robustness**: Fuzz-found crashes on malformed input (`=`, `[` alone) and hangs on `enum""` fixed; `primary()` can no longer return NULL. New `tests/language/test_parser_robustness.prox` locks this in via subprocess fixtures.
-- **Optimizer UB**: Folded literals now propagate the `isFloatLiteral` spelling flag (was uninitialized memory read by the type checker under UBSan).
-- **Foreign-Handle Finalizers**: `ObjForeign` conflated the callable slot with the destructor slot and forced `finalizer` to NULL, so net socket handles and buffer payloads were never released; the constructor now takes independent function/finalizer parameters (FFI keeps a NULL finalizer).
-- **`switch` Parser Hang**: malformed switch bodies (e.g. `switch case=>""`) looped forever; case/default body loops now carry progress guards. Found by fuzzing; regression fixture added.
-- **PRM Test Exit Code**: `prox prm test` now exits 1 when any test fails (was always 0).
-- Tests: 4 new language suites (actors+spawn, enums/match, channels, class field initializers, parser robustness) plus check-flag, print-value, and REPL transcript tests.
-
-## [1.7.0] - 2027-01-01
-### Added
-- **Bytecode Verifier**: Decode pass (opcode legality, truncation, constant bounds, jump alignment, tensor/upvalue limits, handler ranges) plus CFG dataflow stack-depth propagation, run before execution in `interpret`, `interpretChunk`, `interpretAST`, and `OP_USE`. `PROXPL_NO_VERIFY=1` disables it. New `tests/vm/verifier_test.c` (18 checks).
-- **Static Type Checking Wiring**: `checkTypes` now gates the CLI (exit 65), `interpretAST` (refuses ill-typed programs), and module imports (`OP_USE` step 3b). Return annotations are matched (numeric kinds interchangeable by design), call arity/argument types are enforced, and methods no longer register as bare symbols (`suppressNextFuncDefine`). New `tests/vm/type_checker_test.c` (26 checks; upstream issue #40).
-- **Numeric Literal Typing**: Integer-spelled whole literals are `INT`; decimal/exponent spellings (`0.0`, `1e3`) and fractional values are `FLOAT` (parser records spelling in `LiteralExpr.isFloatLiteral`). Arithmetic promotion and INT→FLOAT widening already existed in the checker and now apply to literals.
-- **Per-VM Garbage Collection (upstream issue #39)**: `reallocate()`, `markObject()`/`markValue()`, and `markTable()` take the owning `VM*`; collector state (gray stack, byte accounting, next-GC threshold, re-entrancy guard) lives on the VM struct; `collectGarbage(pvm)` sweeps only that VM. Allocation macros (`ALLOCATE`/`GROW_ARRAY`/`FREE_ARRAY`/`FREE`) take the VM as first argument. New `tests/vm/gc_instance_test.c` (14 checks): two-instance accounting, collect-one-leaves-other-unaffected, stack/global roots, interleaved stress. Documented residual: `object.c` convenience constructors and `chunk.c` buffers still account to the global VM (see `gc.h`).
-- **FFI**: Union argument storage, full-width pointer returns by default, and `PROXPL_FFI_DOUBLE_RETURN=1` opt-in for double returns *and* argument marshalling (process-wide). New runtime test `tests/misc/ffi_test.prox` (auto-skipped in stub builds).
-- **Standard Library**: `collections.sort` for lists and tensors, O(1) `Queue` dequeue, shell-free `process.exec_file`/`exec_output` (fork+execvp / CreateProcessA; exit code or captured stdout, never a shell).
 
 ### Fixed
 - **VM Stack Safety**: Recoverable push/pop overflow/underflow errors and bounds-checked peek replace aborts (`tests/vm/vm_stack_test.c`, 14 checks).
@@ -37,10 +27,15 @@ All notable changes to the ProXPL programming language will be documented in thi
 - **String Escapes**: Both the AST parser and the bytecode compiler process `\n`, `\t`, `\"`, `\\` etc.; unknown escapes are preserved verbatim.
 - **IR Generator (upstream issue #41)**: Branch/loop bodies save and restore scope; full `for` lowering (`tests/compiler/ir_scope_test.c`, 8 checks).
 - **Build**: Parallel-make stamp race, `-std=c99` feature macros, `S_ISDIR()` portability, libffi auto-detection; CMake builds without LLVM by default (`-DPROX_REQUIRE_LLVM=ON` restores the hard requirement), conditional `z`/`tinfo`, `libm` linked on tests, pthread/dl propagated publicly.
+- **Parser Robustness**: Fuzz-found crashes on malformed input (`=`, `[` alone) and hangs on `enum""` fixed; `primary()` can no longer return NULL. New `tests/language/test_parser_robustness.prox` locks this in via subprocess fixtures.
+- **Optimizer UB**: Folded literals now propagate the `isFloatLiteral` spelling flag (was uninitialized memory read by the type checker under UBSan).
+- **Foreign-Handle Finalizers**: `ObjForeign` conflated the callable slot with the destructor slot and forced `finalizer` to NULL, so net socket handles and buffer payloads were never released; the constructor now takes independent function/finalizer parameters (FFI keeps a NULL finalizer).
+- **`switch` Parser Hang**: malformed switch bodies (e.g. `switch case=>""`) looped forever; case/default body loops now carry progress guards. Found by fuzzing; regression fixture added.
+- **PRM Test Exit Code**: `prox prm test` now exits 1 when any test fails (was always 0).
 
 ### Changed
 - Project version bumped to `1.7.0` ("Verified Core") across `include/prox/version.h`, `include/common.h`, `setup.iss`, `extension/`, `extension/server/`, and `src/cli/`. CMake derives its project version from `version.h`.
-- Test totals: script suite 53 passed / 0 failed / 1 skipped; CTest suite green including the new verifier, type-checker, VM-stack, IR-scope, and GC-instance tests.
+- Test totals: script suite 71 passed / 0 failed / 1 skipped (72 total); CTest 78/78 green, including the verifier, type-checker, VM-stack, IR-scope, GC-instance, print-value, and REPL transcript tests.
 
 ## [1.6.5] - 2026-12-11
 ### Added

@@ -1,6 +1,6 @@
 {
     "name": "proxpl",
-    "version": "1.8.0",
+    "version": "1.7.0",
     "description": "Professional CLI tool for ProXPL",
     "main": "index.js",
     "bin": {

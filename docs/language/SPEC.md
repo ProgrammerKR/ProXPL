@@ -1,6 +1,6 @@
 # ProXPL Language Specification
 
-**Version:** 1.8.0
+**Version:** 1.7.0
 **Status:** Stable
 
 Complete grammar, syntax, and semantics of ProXPL.
@@ -89,7 +89,7 @@ try {
 - Hindley-Milner style inference
 - Type compatibility rules
 
-### Enums, Actors, Channels, Pattern Matching (v1.8.0)
+### Enums, Actors, Channels, Pattern Matching (v1.7.0)
 - `enum Color { Red, Green = 10, Blue }` — integer constants on a
   synthesized class; explicit numeric literals resume auto-numbering
   at value+1.

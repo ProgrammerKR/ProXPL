@@ -1,6 +1,6 @@
 # ProXPL Performance Benchmarks & Architecture Analysis
 
-> **Status**: ProXPL v1.8.0 ("Concurrency"), built on v1.7.0 ("Verified Core"). The performance characteristics below reflect the bytecode VM and optional LLVM AOT compiler pipeline.
+> **Status**: ProXPL v1.7.0 ("Verified Core"). The performance characteristics below reflect the bytecode VM and optional LLVM AOT compiler pipeline.
 
 ## 0. Measured Results (verified on this tree)
 
@@ -22,7 +22,7 @@ as indicative, not cross-machine comparable. Reproduce with the same snippets
 
 Takeaways: numeric/loop throughput is interpreter-class competitive. The two
 known shape limits are quadratic immutable string concatenation (mitigated
-by `StringBuilder` in `std.lib.str`, since v1.8.0) and allocation-heavy
+by `StringBuilder` in `std.lib.str`, added in v1.7.0) and allocation-heavy
 string-keyed dictionary churn (string interning dominates). The comparative
 matrix below is **estimates, not measurements**.
 
