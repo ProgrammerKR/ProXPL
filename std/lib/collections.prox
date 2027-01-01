@@ -1,4 +1,5 @@
 use std.native.reflect;
+use std.native.collections;
 
 // Enhanced Collections Library for ProXPL
 // Provides Stack, Queue, Set, and utility functions
@@ -41,45 +42,62 @@ class Stack {
 }
 
 // Queue Implementation (FIFO)
+// Amortized O(1) enqueue/dequeue via a head index into the backing
+// list (recovered from PR #27, replacing the previous O(n) rebuild on
+// every dequeue). The consumed prefix is compacted away once it is at
+// least 32 entries and at least half of the backing list, which keeps
+// dequeue amortized O(1) and bounds retained memory.
 class Queue {
     var _items;
-    
+    var _head;
+
     func init() {
         this._items = [];
+        this._head = 0;
     }
-    
+
     func enqueue(item) {
+        if (this.isEmpty()) {
+            // Fully drained: drop the stale prefix instead of growing
+            // the backing list without bound across drain cycles.
+            this._items = [];
+            this._head = 0;
+        }
         list_push(this._items, item);
         return this;
     }
-    
+
     func dequeue() {
         if (this.isEmpty()) return null;
-        let item = this._items[0];
-        // Shift all elements left
-        let newItems = [];
-        for (let i = 1; i < len(this._items); i = i + 1) {
-            list_push(newItems, this._items[i]);
+        let item = this._items[this._head];
+        this._head = this._head + 1;
+        if (this._head >= 32 && this._head * 2 >= len(this._items)) {
+            let rest = [];
+            for (let i = this._head; i < len(this._items); i = i + 1) {
+                list_push(rest, this._items[i]);
+            }
+            this._items = rest;
+            this._head = 0;
         }
-        this._items = newItems;
         return item;
     }
-    
+
     func peek() {
         if (this.isEmpty()) return null;
-        return this._items[0];
+        return this._items[this._head];
     }
-    
+
     func isEmpty() {
-        return len(this._items) == 0;
+        return this._head >= len(this._items);
     }
-    
+
     func size() {
-        return len(this._items);
+        return len(this._items) - this._head;
     }
-    
+
     func clear() {
         this._items = [];
+        this._head = 0;
         return this;
     }
 }
@@ -183,19 +201,12 @@ class Collections {
         return acc;
     }
     
-    // Sort list (simple bubble sort)
+    // Sort a list or tensor in place, ascending. Delegates to the native
+    // qsort-backed implementation (std.native.collections.sort):
+    // O(n log n) with a deterministic total order
+    // (null < bool < number < string < other objects).
     static func sort(list) {
-        let n = len(list);
-        for (let i = 0; i < n - 1; i = i + 1) {
-            for (let j = 0; j < n - i - 1; j = j + 1) {
-                if (list[j] > list[j + 1]) {
-                    let temp = list[j];
-                    list[j] = list[j + 1];
-                    list[j + 1] = temp;
-                }
-            }
-        }
-        return list;
+        return collections.sort(list);
     }
     
     // Get unique elements

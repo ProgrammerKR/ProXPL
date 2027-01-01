@@ -1,0 +1,147 @@
+// Recovery tests: Queue amortized O(1) dequeue + native Collections.sort
+// (recovered from PR #27; the stdlib previously rebuilt the queue on
+// every dequeue and used an O(n^2) bubble sort).
+//
+// Unlike most .prox tests, failures here exit(1) so the test runner
+// actually fails.
+
+use std.lib.collections;
+use std.native.collections;
+
+func assert(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+func assert_eq(got, expected, message) {
+    assert(got == expected, message + " (expected " + to_string(expected) + ", got " + to_string(got) + ")");
+}
+
+// --- Queue: basic FIFO behaviour ---
+let q = Queue();
+assert(q.isEmpty(), "new queue is empty");
+assert_eq(q.size(), 0, "new queue size is 0");
+assert_eq(q.dequeue(), null, "dequeue on empty queue returns null");
+assert_eq(q.peek(), null, "peek on empty queue returns null");
+
+q.enqueue("first");
+q.enqueue("second");
+q.enqueue("third");
+assert_eq(q.size(), 3, "size after 3 enqueues");
+assert(!q.isEmpty(), "queue not empty after enqueues");
+assert_eq(q.peek(), "first", "peek shows head");
+assert_eq(q.dequeue(), "first", "dequeue returns head (FIFO)");
+assert_eq(q.peek(), "second", "peek advances after dequeue");
+assert_eq(q.size(), 2, "size shrinks after dequeue");
+assert_eq(q.dequeue(), "second", "second dequeue");
+assert_eq(q.dequeue(), "third", "third dequeue");
+assert(q.isEmpty(), "queue empty after draining");
+
+// --- Queue: interleaved enqueue/dequeue ---
+let q2 = Queue();
+q2.enqueue(1);
+q2.enqueue(2);
+assert_eq(q2.dequeue(), 1, "interleaved: first out");
+q2.enqueue(3);
+assert_eq(q2.dequeue(), 2, "interleaved: second out");
+assert_eq(q2.dequeue(), 3, "interleaved: late enqueue out last");
+assert(q2.isEmpty(), "interleaved queue drained");
+
+// --- Queue: prefix compaction keeps order (enqueue 100, dequeue 60
+//     crosses the compaction threshold, then refill and drain) ---
+let q3 = Queue();
+for (let i = 0; i < 100; i = i + 1) {
+    q3.enqueue(i);
+}
+for (let i = 0; i < 60; i = i + 1) {
+    assert_eq(q3.dequeue(), i, "compaction drain order at " + to_string(i));
+}
+assert_eq(q3.size(), 40, "size after partial drain");
+assert_eq(q3.peek(), 60, "peek after partial drain");
+for (let i = 100; i < 150; i = i + 1) {
+    q3.enqueue(i);
+}
+assert_eq(q3.size(), 90, "size after refill");
+for (let i = 60; i < 150; i = i + 1) {
+    assert_eq(q3.dequeue(), i, "post-compaction order at " + to_string(i));
+}
+assert(q3.isEmpty(), "queue empty after full drain post-compaction");
+
+// --- Queue: drain then refill (stale-prefix reset) ---
+q3.enqueue("a");
+q3.enqueue("b");
+assert_eq(q3.dequeue(), "a", "refill after drain: first");
+assert_eq(q3.dequeue(), "b", "refill after drain: second");
+assert(q3.isEmpty(), "refilled queue drained");
+
+// --- Queue: clear ---
+let q4 = Queue();
+q4.enqueue(1);
+q4.enqueue(2);
+q4.dequeue();
+q4.clear();
+assert(q4.isEmpty(), "clear empties queue");
+assert_eq(q4.size(), 0, "size 0 after clear");
+q4.enqueue(9);
+assert_eq(q4.dequeue(), 9, "queue usable after clear");
+
+// --- Collections.sort: numbers ---
+let nums = [5, 2, 9, 1, 2, 8];
+let sortedNums = Collections.sort(nums);
+assert_eq(len(sortedNums), 6, "sorted numbers length preserved");
+assert_eq(sortedNums[0], 1, "sorted numbers [0]");
+assert_eq(sortedNums[1], 2, "sorted numbers [1]");
+assert_eq(sortedNums[2], 2, "sorted numbers [2]");
+assert_eq(sortedNums[3], 5, "sorted numbers [3]");
+assert_eq(sortedNums[4], 8, "sorted numbers [4]");
+assert_eq(sortedNums[5], 9, "sorted numbers [5]");
+assert_eq(nums[0], 1, "sort is in-place (original list mutated)");
+
+// --- Collections.sort: strings ---
+let words = ["pear", "apple", "kiwi", "banana"];
+Collections.sort(words);
+assert_eq(words[0], "apple", "sorted strings [0]");
+assert_eq(words[1], "banana", "sorted strings [1]");
+assert_eq(words[2], "kiwi", "sorted strings [2]");
+assert_eq(words[3], "pear", "sorted strings [3]");
+
+// --- Collections.sort: edge sizes ---
+let empty = Collections.sort([]);
+assert_eq(len(empty), 0, "sort of empty list");
+let single = Collections.sort([42]);
+assert_eq(len(single), 1, "sort of single-element list length");
+assert_eq(single[0], 42, "sort of single-element list value");
+
+// --- Collections.sort: mixed-type total order
+//     null < false < true < numbers < strings ---
+let mixed = ["b", 2, null, true, 1, false, "a"];
+Collections.sort(mixed);
+assert_eq(mixed[0], null, "mixed order: null first");
+assert_eq(mixed[1], false, "mixed order: false");
+assert_eq(mixed[2], true, "mixed order: true");
+assert_eq(mixed[3], 1, "mixed order: number 1");
+assert_eq(mixed[4], 2, "mixed order: number 2");
+assert_eq(mixed[5], "a", "mixed order: string a");
+assert_eq(mixed[6], "b", "mixed order: string b");
+
+// --- Collections.sort: larger input is fully ordered ---
+let big = [];
+for (let i = 0; i < 500; i = i + 1) {
+    list_push(big, 500 - i);
+}
+Collections.sort(big);
+for (let i = 0; i < 500; i = i + 1) {
+    assert_eq(big[i], i + 1, "big sort ascending at " + to_string(i));
+}
+
+// --- Native module directly ---
+let direct = collections.sort([3, 1, 2]);
+assert_eq(direct[0], 1, "native collections.sort [0]");
+assert_eq(direct[1], 2, "native collections.sort [1]");
+assert_eq(direct[2], 3, "native collections.sort [2]");
+
+print("ALL COLLECTIONS RECOVERY TESTS PASSED");

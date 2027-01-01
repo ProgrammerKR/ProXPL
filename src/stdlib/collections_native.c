@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #include "../../include/common.h"
 #include "../../include/vm.h"
@@ -297,6 +298,95 @@ static Value native_col_count(int argCount, Value* args) {
     return NUMBER_VAL((double)count);
 }
 
+
+// ---------- sort(list) ----------
+// In-place ascending sort with a deterministic total order over values:
+// null < false < true < numbers (NaN last) < strings (lexicographic)
+// < all other objects (by identity).
+// Recovered from PR #27, which added a native qsort-backed sort to
+// replace the O(n^2) bubble sort in std/lib/collections.prox.
+
+static int proxValueRank(Value v) {
+    if (IS_NULL(v)) return 0;
+    if (IS_BOOL(v)) return 1;
+    if (IS_NUMBER(v)) return 2;
+    if (IS_STRING(v)) return 3;
+    return 4;
+}
+
+static int compareProxValues(const void* a, const void* b) {
+    Value va = *(const Value*)a;
+    Value vb = *(const Value*)b;
+    int rankA = proxValueRank(va);
+    int rankB = proxValueRank(vb);
+    if (rankA != rankB) return rankA < rankB ? -1 : 1;
+
+    switch (rankA) {
+        case 0:
+            return 0;
+        case 1:
+            return (AS_BOOL(va) == AS_BOOL(vb)) ? 0 : (AS_BOOL(va) ? 1 : -1);
+        case 2: {
+            double na = AS_NUMBER(va);
+            double nb = AS_NUMBER(vb);
+            bool aIsNaN = isnan(na);
+            bool bIsNaN = isnan(nb);
+            if (aIsNaN || bIsNaN) return (aIsNaN == bIsNaN) ? 0 : (aIsNaN ? 1 : -1);
+            if (na < nb) return -1;
+            if (na > nb) return 1;
+            return 0;
+        }
+        case 3: {
+            ObjString* sa = AS_STRING(va);
+            ObjString* sb = AS_STRING(vb);
+            int minLen = sa->length < sb->length ? sa->length : sb->length;
+            int cmp = memcmp(sa->chars, sb->chars, (size_t)minLen);
+            if (cmp != 0) return cmp;
+            if (sa->length == sb->length) return 0;
+            return sa->length < sb->length ? -1 : 1;
+        }
+        default: {
+            uintptr_t pa = (uintptr_t)AS_OBJ(va);
+            uintptr_t pb = (uintptr_t)AS_OBJ(vb);
+            if (pa == pb) return 0;
+            return pa < pb ? -1 : 1;
+        }
+    }
+}
+
+static int compareDoubles(const void* a, const void* b) {
+    double na = *(const double*)a;
+    double nb = *(const double*)b;
+    bool aIsNaN = isnan(na);
+    bool bIsNaN = isnan(nb);
+    if (aIsNaN || bIsNaN) return (aIsNaN == bIsNaN) ? 0 : (aIsNaN ? 1 : -1);
+    if (na < nb) return -1;
+    if (na > nb) return 1;
+    return 0;
+}
+
+static Value native_col_sort(int argCount, Value* args) {
+    if (argCount < 1) return NIL_VAL;
+    // ProXPL numeric literals ([3, 1, 2]) are tensors, not lists, so
+    // accept both containers: lists sort by the value total order,
+    // tensors sort their flattened numeric data ascending.
+    if (IS_LIST(args[0])) {
+        ObjList* list = AS_LIST(args[0]);
+        if (list->count > 1) {
+            qsort(list->items, (size_t)list->count, sizeof(Value), compareProxValues);
+        }
+        return args[0];
+    }
+    if (IS_TENSOR(args[0])) {
+        ObjTensor* tensor = AS_TENSOR(args[0]);
+        if (tensor->data != NULL && tensor->size > 1) {
+            qsort(tensor->data, (size_t)tensor->size, sizeof(double), compareDoubles);
+        }
+        return args[0];
+    }
+    return NIL_VAL;
+}
+
 ObjModule* create_std_collections_module() {
     ObjString* name = copyString("std.native.collections", 22);
     push(&vm, OBJ_VAL(name));
@@ -317,6 +407,7 @@ ObjModule* create_std_collections_module() {
     defineModuleFn(module, "first",   native_col_first);
     defineModuleFn(module, "last",    native_col_last);
     defineModuleFn(module, "count",   native_col_count);
+    defineModuleFn(module, "sort",    native_col_sort);
 
     pop(&vm); // module
     pop(&vm); // name

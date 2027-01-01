@@ -1,0 +1,50 @@
+// Regression tests for the std.lib wrapper layer.
+//
+// Bug (fixed in vm.c OP_USE): importing a std.lib file (e.g.
+// std.lib.json) bound its last path segment global (`json`) to the
+// file path string left in the importer table, clobbering the native
+// module binding (`std.native.json`) that the lib file's own wrapper
+// functions rely on. Every std.lib wrapper therefore failed with
+// "Only instances and modules have properties" unless the program
+// ALSO imported the native module afterwards. These tests import
+// ONLY the lib wrappers, in the order a user naturally would.
+
+use std.lib.json;
+use std.lib.process;
+use std.lib.collections;
+
+func assert(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+// --- JSON wrapper without importing std.native.json ---
+let parsed = JSON.parse("{\"a\": 42, \"b\": [1, 2], \"c\": \"text\"}");
+assert(parsed != null, "JSON.parse returns a value for object text");
+assert(parsed["a"] == 42, "JSON.parse object member a == 42");
+assert(parsed["c"] == "text", "JSON.parse object member c == text");
+assert(parsed["b"][1] == 2, "JSON.parse nested array element == 2");
+let encoded = JSON.stringify(parsed);
+assert(encoded != null, "JSON.stringify of parsed object is non-null");
+let reparsed = JSON.parse(encoded);
+assert(reparsed["a"] == 42, "JSON round-trip preserves values");
+
+// --- Process wrapper without importing std.native.process ---
+let cwd = Process.cwd();
+assert(cwd != null && len(cwd) > 0, "Process.cwd() returns a path (got: " + to_string(cwd) + ")");
+assert(Process.pid() > 0, "Process.pid() is positive");
+
+// --- Collections wrapper without importing std.native.collections ---
+let q = Queue();
+q.enqueue(10);
+q.enqueue(20);
+assert(q.dequeue() == 10, "Queue dequeue works via standalone lib import");
+let nums = [3, 1, 2];
+Collections.sort(nums);
+assert(nums[0] == 1 && nums[1] == 2 && nums[2] == 3, "Collections.sort works via standalone lib import");
+
+print("ALL STDLIB WRAPPER TESTS PASSED");
