@@ -2,6 +2,32 @@
 
 > **Status**: ProXPL v1.8.0 ("Concurrency"), built on v1.7.0 ("Verified Core"). The performance characteristics below reflect the bytecode VM and optional LLVM AOT compiler pipeline.
 
+## 0. Measured Results (verified on this tree)
+
+Wall-clock measurements of the release `prox` binary (Makefile build) in the
+development sandbox. Process startup (~1 ms) is included; treat the numbers
+as indicative, not cross-machine comparable. Reproduce with the same snippets
+(they mirror `tests/language/` workloads).
+
+| Benchmark | Time |
+| :--- | :--- |
+| `fib(28)` recursive calls | 38 ms |
+| 5M simple loop iterations | 206 ms |
+| String concat loop, 20k appends (`s = s + "x"`) | 268 ms (quadratic — use StringBuilder) |
+| StringBuilder loop, 20k appends | **7 ms** |
+| List push 200k + indexed sum 200k | 22 ms |
+| Method calls (`inc`/`get`) x 200k | 27 ms |
+| Dict set+get 200k with `to_string(i)` keys | 191 ms (allocation-dominated) |
+| Closure calls x 500k | 36 ms |
+
+Takeaways: numeric/loop throughput is interpreter-class competitive. The two
+known shape limits are quadratic immutable string concatenation (mitigated
+by `StringBuilder` in `std.lib.str`, since v1.8.0) and allocation-heavy
+string-keyed dictionary churn (string interning dominates). The comparative
+matrix below is **estimates, not measurements**.
+
+---
+
 ## 1. Architecture Overview
 
 ProXPL is a high-performance, systems-oriented dynamic language designed to bridge the gap between scripting flexibility and native speed. Two execution models are supported:

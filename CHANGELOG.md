@@ -8,6 +8,7 @@ All notable changes to the ProXPL programming language will be documented in thi
 - **Enums & Match**: `enum` declarations desugar to static class constants (auto-numbering with explicit numeric overrides); `match` statements desugar to `switch` with equality patterns and `_` wildcard. Binder patterns and match-as-expression are documented limitations.
 - **Channels**: `Channel(capacity)` buffered queues with `!` send / `?` receive, `chan_close`/`chan_len`, and `len()` support. Full/empty synchronous operations fail loudly and catchably instead of blocking.
 - **Dictionary Dot Access**: `d.key` reads `d["key"]` and `d.key = v` writes it (missing keys read as `null`, matching subscript semantics).
+- **Enum Negative Values**: explicit negative integer literals (`None = -1`, `-(5)`) set the member value and resume auto-numbering at value+1.
 - **StringBuilder** (`use std.lib.str;`): amortized string building over a growable native buffer — the replacement for quadratic `s = s + chunk` loops (measured: 20k appends ~270 ms → ~7 ms).
 - **Class Field Initializers**: `let y = expr;` in a class body now runs in `init` (synthesized when none is declared, otherwise prepended). Fields without initializers keep the previous unset semantics.
 - **CLI**: `prox --help` prints real compiler usage; `prox inspect --ir`/`--optimized-ir` dump real SSA IR (with constant folding and dead-code elimination); honest `--ast`/`--llvm` messages. `prox --check` validates without executing (0/65/74), including `prox run --check <file>`.
