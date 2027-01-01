@@ -59,7 +59,7 @@ void prm_doctor();
 void prm_config(const char* key, const char* value);
 
 // Project
-void prm_test(const Manifest* manifest);
+int prm_test(const Manifest* manifest); // returns 1 if any test failed, else 0
 void prm_clean();
 void prm_watch(const Manifest* manifest);
 void prm_create(const char* templateName, const char* projectName);

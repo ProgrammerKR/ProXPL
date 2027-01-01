@@ -2,6 +2,9 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -365,7 +368,7 @@ void prm_config(const char* key, const char* value) {
 
 // --- Project ---
 
-void prm_test(const Manifest* manifest) {
+int prm_test(const Manifest* manifest) {
     printf("Running tests for %s...\n", manifest->name);
 
     static char testFiles[512][MAX_PATH_LEN];
@@ -376,7 +379,7 @@ void prm_test(const Manifest* manifest) {
     if (count <= 0) {
         printf("No test files found (looked in tests/*.prox and *.test.prox).\n");
         printf("Tests passed! (0 failures)\n");
-        return;
+        return 0;
     }
 
     printf("Found %d test file(s).\n", count);
@@ -404,6 +407,7 @@ void prm_test(const Manifest* manifest) {
     if (failures == 0) {
         printf("Tests passed! (0 failures)\n");
     }
+    return failures ? 1 : 0;
 }
 
 void prm_clean() {

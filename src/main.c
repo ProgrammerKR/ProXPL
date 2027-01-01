@@ -599,7 +599,10 @@ static int dispatchPRM(int argc, char* argv[]) {
             }
 
         } else if (strcmp(sub, "test") == 0) {
-            prm_test(&m);
+            // Propagate test failures as process exit 1 (CI-friendly);
+            // dispatchPRM's handled-return would otherwise mask them
+            // behind main's unconditional exit 0.
+            if (prm_test(&m) != 0) exit(1);
 
         } else if (strcmp(sub, "watch") == 0) {
             prm_watch(&m);

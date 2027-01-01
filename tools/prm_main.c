@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
     }
     else if (strcmp(cmd, "test") == 0 || strcmp(cmd, "t") == 0) {
         Manifest m;
-        if (prm_load_manifest(&m)) prm_test(&m);
+        if (prm_load_manifest(&m) && prm_test(&m) != 0) exit(1);
         else { printf("Error: project.pxcf not found.\n"); exitCode = 1; }
     }
     else if (strcmp(cmd, "clean") == 0) {
