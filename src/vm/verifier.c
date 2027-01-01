@@ -406,6 +406,13 @@ static int decodeInstruction(Verifier* v, int ip) {
             v->terminates[ip] = true;
             return 1;
 
+        case OP_THROW:
+            // Pops the thrown value and unwinds to a handler (or
+            // aborts the run); execution never falls through.
+            v->minRequired[ip] = 1;
+            v->terminates[ip] = true;
+            return 1;
+
         case OP_CLASS:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;

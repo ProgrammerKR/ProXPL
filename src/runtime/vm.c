@@ -110,15 +110,12 @@ void trackSource(VM* pvm, char* source) {
 }
 
 // Runtime Error Helper
-void runtimeError(VM* pvm, const char* format, ...) {
-  char message[1024];
-  va_list args;
-  va_start(args, format);
-  vsnprintf(message, sizeof(message), format, args);
-  va_end(args);
-
-  pvm->hadRuntimeError = true;
-
+// Unwinds to the innermost matching exception handler and pushes
+// `exception` as the value OP_CATCH binds to the catch variable.
+// Returns true when a handler caught it; with the run loop's setjmp
+// armed this longjmps there and never returns. Shared by
+// runtimeError (message string) and OP_THROW (thrown value).
+static bool raiseException(VM* pvm, Value exception) {
   // Search for an exception handler in the call stack
   for (int i = pvm->frameCount - 1; i >= 0; i--) {
       CallFrame* frame = &pvm->frames[i];
@@ -147,14 +144,30 @@ void runtimeError(VM* pvm, const char* format, ...) {
               frame->ip = function->chunk.code + handler->handler_ip;
               
               // Push error message as a string
-              push(pvm, OBJ_VAL(copyString(message, (int)strlen(message))));
+              push(pvm, exception);
               if (pvm->hasExceptionJump) {
                   longjmp(pvm->exceptionJump, 1);
               }
-              return;
+              return true;
           }
       }
   }
+  return false;
+}
+
+void runtimeError(VM* pvm, const char* format, ...) {
+  char message[1024];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(message, sizeof(message), format, args);
+  va_end(args);
+
+  pvm->hadRuntimeError = true;
+
+  if (raiseException(pvm, OBJ_VAL(copyString(message, (int)strlen(message))))) {
+    return;
+  }
+
 
   // No handler found, print trace
   if (pvm->frameCount == 0) {
@@ -566,6 +579,7 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       [OP_TRY] = &&DO_OP_TRY,
       [OP_CATCH] = &&DO_OP_CATCH,
       [OP_END_TRY] = &&DO_OP_END_TRY,
+      [OP_THROW] = &&DO_OP_THROW,
       [OP_INTERFACE] = &&DO_OP_INTERFACE,
       [OP_TRAIT] = &&DO_OP_TRAIT,
       [OP_IMPLEMENT] = &&DO_OP_IMPLEMENT,
@@ -1868,6 +1882,27 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
   CASE_OP(OP_CATCH)
   CASE_OP(OP_END_TRY) {
       DISPATCH();
+  }
+
+  CASE_OP(OP_THROW) {
+      // The thrown value stays on the stack until a handler claims
+      // it; raiseException unwinds past it and re-pushes it as the
+      // catch value. With no handler this becomes an uncaught
+      // exception runtime error.
+      STORE_FRAME();
+      if (raiseException(pvm, stackTop[-1])) {
+          LOAD_FRAME();
+          DISPATCH();
+      }
+      {
+          Value thrown = *(--stackTop);
+          if (IS_STRING(thrown)) {
+              runtimeError(pvm, "Uncaught exception: %s", AS_STRING(thrown)->chars);
+          } else {
+              runtimeError(pvm, "Uncaught exception");
+          }
+          return INTERPRET_RUNTIME_ERROR;
+      }
   }
   
   CASE_OP(OP_MAKE_FOREIGN) {

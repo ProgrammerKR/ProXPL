@@ -57,6 +57,7 @@ static Stmt *whileStmt(Parser *p);
 static Stmt *switchStmt(Parser *p);
 static Stmt *tryStmt(Parser *p);
 static Stmt *returnStmt(Parser *p);
+static Stmt *throwStmt(Parser *p);
 static Stmt *breakStmt(Parser *p);
 static Stmt *continueStmt(Parser *p);
 static Stmt *printStmt(Parser *p);
@@ -1218,6 +1219,8 @@ static Stmt *statement(Parser *p) {
     return resilientStmt(p);
   if (match(p, 1, TOKEN_TRY))
     return tryStmt(p);
+  if (match(p, 1, TOKEN_THROW))
+    return throwStmt(p);
   if (match(p, 1, TOKEN_RETURN))
     return returnStmt(p);
   if (match(p, 1, TOKEN_BREAK))
@@ -1396,6 +1399,14 @@ static Stmt *tryStmt(Parser *p) {
   return stmt;
 }
 
+static Stmt *throwStmt(Parser *p) {
+  Token keyword = previous(p);
+  Expr *value = expression(p);
+  consume(p, TOKEN_SEMICOLON, "Expect ';'.");
+
+  return createThrowStmt(value, keyword.line, 0);
+}
+
 static Stmt *returnStmt(Parser *p) {
   Token keyword = previous(p);
   Expr *value = NULL;
@@ -1497,15 +1508,22 @@ static Stmt *resilientStmt(Parser *p) {
   StmtList *body = block(p);
   
   StmtList *recoveryBody = NULL;
+  char *recoveryVar = NULL;
   if (match(p, 1, TOKEN_RECOVERY)) {
+      // Optional error variable: recovery (e) { ... } binds the
+      // caught exception value, mirroring catch (e) in tryStmt.
+      if (match(p, 1, TOKEN_LEFT_PAREN)) {
+          Token varToken = consume(p, TOKEN_IDENTIFIER, "Expect recovery variable name.");
+          recoveryVar = tokenToString(varToken);
+          consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after recovery variable.");
+      }
       consume(p, TOKEN_LEFT_BRACE, "Expect '{' after 'recovery'.");
       recoveryBody = block(p);
   }
-  
-  // Forward declare createResilientStmt since it's probably missing from the header
-  extern Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, int line, int column);
-  
-  return createResilientStmt(body, NULL, 0, recoveryBody, keyword.line, 0);
+
+  Stmt *stmt = createResilientStmt(body, NULL, 0, recoveryBody, recoveryVar, keyword.line, 0);
+  free(recoveryVar);
+  return stmt;
 }
 
 static Stmt *exprStmt(Parser *p) {

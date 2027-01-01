@@ -535,6 +535,12 @@ Stmt *createTryCatchStmt(StmtList *try_blk, const char *catch_var,
   return stmt;
 }
 
+Stmt *createThrowStmt(Expr *value, int line, int column) {
+  Stmt *stmt = allocStmt(STMT_THROW, line, column);
+  stmt->as.throw_stmt.value = value;
+  return stmt;
+}
+
 Stmt *createPrintStmt(Expr *expression, int line, int column) {
   Stmt *stmt = allocStmt(STMT_PRINT, line, column);
   stmt->as.print.expression = expression;
@@ -566,12 +572,13 @@ Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtLis
   return stmt;
 }
 
-Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, int line, int column) {
+Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, const char *recovery_var, int line, int column) {
   Stmt *stmt = allocStmt(STMT_RESILIENT, line, column);
   stmt->as.resilient.body = body;
   stmt->as.resilient.strategy = strategy ? strdup(strategy) : NULL;
   stmt->as.resilient.retryCount = retryCount;
   stmt->as.resilient.recoveryBody = recoveryBody;
+  stmt->as.resilient.recovery_var = recovery_var ? strdup(recovery_var) : NULL;
   return stmt;
 }
 
@@ -902,6 +909,9 @@ void freeStmt(Stmt *stmt) {
     freeStmtList(stmt->as.try_catch.catch_block);
     freeStmtList(stmt->as.try_catch.finally_block);
     break;
+  case STMT_THROW:
+    freeExpr(stmt->as.throw_stmt.value);
+    break;
   case STMT_PRINT:
     freeExpr(stmt->as.print.expression);
     break;
@@ -925,6 +935,7 @@ void freeStmt(Stmt *stmt) {
     freeStmtList(stmt->as.resilient.body);
     if(stmt->as.resilient.strategy) free(stmt->as.resilient.strategy);
     if(stmt->as.resilient.recoveryBody) freeStmtList(stmt->as.resilient.recoveryBody);
+    if(stmt->as.resilient.recovery_var) free(stmt->as.resilient.recovery_var);
     break;
   case STMT_POLICY_DECL:
     free(stmt->as.policy_decl.policyName);

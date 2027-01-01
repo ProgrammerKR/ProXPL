@@ -103,6 +103,7 @@ typedef enum {
   OP_INC_LOCAL,
   OP_DEC_LOCAL,
   OP_POWER,
+  OP_THROW,
   OP_HALT = 0xFF
 } OpCode;
 

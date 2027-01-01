@@ -969,6 +969,12 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
             freeTypeInfoMembers(checkExpr(checker, stmt->as.print.expression));
             break;
 
+        case STMT_THROW: {
+            // The thrown value may be of any type; just check it.
+            freeTypeInfoMembers(checkExpr(checker, stmt->as.throw_stmt.value));
+            break;
+        }
+
         case STMT_RETURN: {
             TypeInfo retType;
             if (stmt->as.return_stmt.value) {
@@ -1053,6 +1059,10 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
 
             if (stmt->as.resilient.recoveryBody) {
                 beginScope(checker);
+                if (stmt->as.resilient.recovery_var) {
+                    defineSymbol(checker, stmt->as.resilient.recovery_var,
+                                 createType(TYPE_UNKNOWN));
+                }
                 StmtList* recBody = stmt->as.resilient.recoveryBody;
                 for(int i=0; i<recBody->count; i++) {
                      checkStmt(checker, recBody->items[i]);

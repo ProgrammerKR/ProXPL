@@ -1221,10 +1221,15 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             int endIp = gen->chunk->count;
             int handlerIp = gen->chunk->count;
 
-            // Pop error string pushed by runtimeError handler dispatch
-            writeChunk(gen->chunk, OP_POP, stmt->line);
-
+            // The handler dispatch pushed the exception value;
+            // bind it to the recovery variable when declared
+            // (mirrors OP_CATCH + addLocal in try/catch), else pop.
             beginScope(gen);
+            if (stmt->as.resilient.recovery_var) {
+                addLocal(gen, stmt->as.resilient.recovery_var);
+            } else {
+                writeChunk(gen->chunk, OP_POP, stmt->line);
+            }
             if (stmt->as.resilient.recoveryBody) {
                 for (int i=0; i < stmt->as.resilient.recoveryBody->count; i++) {
                     genStmt(gen, stmt->as.resilient.recoveryBody->items[i]);
@@ -1237,6 +1242,11 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             gen->chunk->code[skipRecoveryJump+1] = patchSkip & 0xff;
 
             addExceptionHandlerWithDepth(gen->chunk, startIp, endIp, handlerIp, entryDepth);
+            break;
+        }
+        case STMT_THROW: {
+            genExpr(gen, stmt->as.throw_stmt.value);
+            writeChunk(gen->chunk, OP_THROW, stmt->line);
             break;
         }
         case STMT_TRY_CATCH: {
