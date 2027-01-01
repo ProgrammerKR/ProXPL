@@ -258,6 +258,47 @@ bool actorDispatch(VM* pVM, bool isRequest) {
   Value message = peek(pVM, 0);
   Value receiver = peek(pVM, 1);
 
+  // Channels share the ! / ? operators with actors. The
+  // runtime is synchronous, so sends/receives never block:
+  // full/empty/closed misuse is a loud (catchable) error.
+  // On success the stack becomes [result] with no call frame
+  // pushed (the caller's LOAD_FRAME/DISPATCH just continues).
+  if (IS_CHANNEL(receiver)) {
+    ObjChannel* channel = AS_CHANNEL(receiver);
+    if (!isRequest) {
+      if (channel->isClosed) {
+        runtimeError(pVM, "Send on closed channel.");
+        return false;
+      }
+      if (channel->capacity == 0 || channel->count >= channel->capacity) {
+        runtimeError(pVM, "Channel full (capacity %d): synchronous send cannot block.",
+                     channel->capacity);
+        return false;
+      }
+      channel->buffer[channel->tail] = message;
+      channel->tail = (channel->tail + 1) % channel->capacity;
+      channel->count++;
+      pop(pVM);
+      pop(pVM);
+      push(pVM, NIL_VAL);
+      return true;
+    }
+    if (channel->count == 0) {
+      runtimeError(pVM, "%s", channel->isClosed
+                                  ? "Receive on closed channel."
+                                  : "Channel empty: synchronous receive cannot block.");
+      return false;
+    }
+    Value value = channel->buffer[channel->head];
+    channel->buffer[channel->head] = NULL_VAL;
+    channel->head = (channel->head + 1) % channel->capacity;
+    channel->count--;
+    pop(pVM);
+    pop(pVM);
+    push(pVM, value);
+    return true;
+  }
+
   if (!IS_INSTANCE(receiver)) {
     runtimeError(pVM, "Actor %s target must be an actor instance.",
                  isRequest ? "request" : "send");

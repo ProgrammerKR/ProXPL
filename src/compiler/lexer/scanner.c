@@ -596,6 +596,7 @@ static PxTokenType identifierType(Scanner *scanner) {
               if (len == 5) return checkKeyword(scanner, 2, 3, "per", TOKEN_SUPER);
           }
           break;
+      case 'p': return checkKeyword(scanner, 2, 3, "awn", TOKEN_SPAWN);
       case 'y': return checkKeyword(scanner, 2, 2, "nc", TOKEN_SYNC);
       case 'w': return checkKeyword(scanner, 2, 4, "itch", TOKEN_SWITCH);
       }

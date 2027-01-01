@@ -1,6 +1,6 @@
 # ProXPL Performance Benchmarks & Architecture Analysis
 
-> **Status**: ProXPL v1.7.0 ("Verified Core"). The performance characteristics below reflect the bytecode VM and optional LLVM AOT compiler pipeline.
+> **Status**: ProXPL v1.8.0 ("Concurrency"), built on v1.7.0 ("Verified Core"). The performance characteristics below reflect the bytecode VM and optional LLVM AOT compiler pipeline.
 
 ## 1. Architecture Overview
 

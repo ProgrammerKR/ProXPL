@@ -31,6 +31,8 @@ static Stmt *contextDecl(Parser *p);
 static Stmt *layerDecl(Parser *p);
 static Stmt *actorDecl(Parser *p);
 static Stmt *receiveStmt(Parser *p);
+static Stmt *enumDecl(Parser *p);
+static Stmt *matchStmt(Parser *p);
 
 static Stmt *policyDecl(Parser *p);
 static Stmt *nodeDecl(Parser *p); // Forward
@@ -314,6 +316,7 @@ static bool isTensorCandidate(ExprList *elements) {
     
     for (int i = 0; i < elements->count; i++) {
         Expr *elem = elements->items[i];
+        if (!elem) return false;
         if (elem->type == EXPR_LITERAL && IS_NUMBER(elem->as.literal.value)) {
             allLists = false;
         } else if (elem->type == EXPR_LIST) {
@@ -536,6 +539,8 @@ static Stmt *declaration(Parser *p) {
     return varDecl(p);
   if (match(p, 1, TOKEN_ACTOR))
     return actorDecl(p);
+  if (match(p, 1, TOKEN_ENUM))
+    return enumDecl(p);
   if (match(p, 1, TOKEN_TYPE_KW))
     return typeAliasDecl(p);
   if (match(p, 1, TOKEN_INTENT))
@@ -1068,6 +1073,119 @@ static Stmt *actorDecl(Parser *p) {
     return stmt;
 }
 
+// enum Name { A, B = 10, C } desugars to
+//   class Name { static const A = 0; static const B = 10; ... }
+// so members read as Name.A (statics already work on classes)
+// and compare/switch as plain integers. Members without an
+// explicit value auto-increment from the last assigned value.
+static Stmt *enumDecl(Parser *p) {
+    Token nameToken = consume(p, TOKEN_IDENTIFIER, "Expect enum name.");
+    char *name = tokenToString(nameToken);
+    consume(p, TOKEN_LEFT_BRACE, "Expect '{' after enum name.");
+
+    StmtList *fields = createStmtList();
+    long long nextValue = 0;
+    while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        if (!check(p, TOKEN_IDENTIFIER)) {
+            // consume() cannot make progress on a mismatch, so
+            // bail out instead of looping forever (fuzz case).
+            parserError(p, "Expect enum member name.");
+            break;
+        }
+        Token memberToken = consume(p, TOKEN_IDENTIFIER, "Expect enum member name.");
+        char *memberName = tokenToString(memberToken);
+        Expr *value = NULL;
+        if (match(p, 1, TOKEN_EQUAL)) {
+            value = expression(p);
+            if (value && value->type == EXPR_LITERAL &&
+                IS_NUMBER(value->as.literal.value)) {
+                nextValue = (long long)AS_NUMBER(value->as.literal.value) + 1;
+            }
+        } else {
+            value = createLiteralExpr(NUMBER_VAL((double)nextValue), memberToken.line, 0);
+            nextValue++;
+        }
+        Stmt *field = createVarDeclStmt(memberName, value, true, false, 0, memberToken.line, 0);
+        field->as.var_decl.isStatic = true;
+        appendStmt(fields, field);
+        free(memberName);
+        if (check(p, TOKEN_RIGHT_BRACE)) break;
+        consume(p, TOKEN_COMMA, "Expect ',' or '}' in enum declaration.");
+    }
+    consume(p, TOKEN_RIGHT_BRACE, "Expect '}' after enum members.");
+
+    Stmt *stmt = createClassDeclStmt(name, NULL, createStringList(), fields,
+                                     createStringList(), createStringList(),
+                                     nameToken.line, 0);
+    free(name);
+    return stmt;
+}
+
+// match (subject) { case Pattern => body ... _ => body }
+// Statement-position subset of the documented match: patterns
+// are equality expressions (compared with ==, like switch), `_`
+// is the default branch, and bodies are a block or one
+// statement. Desugars to a switch statement (which already
+// breaks after each case). Binding/destructuring patterns
+// (case Result.Ok(v) => ...) are not supported.
+static Stmt *matchStmt(Parser *p) {
+    Token keyword = previous(p);
+    Expr *subject = NULL;
+    if (match(p, 1, TOKEN_LEFT_PAREN)) {
+        subject = expression(p);
+        consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after match subject.");
+    } else {
+        subject = expression(p);
+    }
+    consume(p, TOKEN_LEFT_BRACE, "Expect '{' after match subject.");
+
+    SwitchCaseList *cases = createSwitchCaseList();
+    StmtList *defaultCase = NULL;
+
+    while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        int armStart = p->current;
+        match(p, 1, TOKEN_CASE); // optional, as in the docs example
+
+        bool isWildcard = false;
+        Expr *pattern = NULL;
+        if (check(p, TOKEN_IDENTIFIER)) {
+            Token t = p->tokens[p->current];
+            if (t.length == 1 && t.start[0] == '_') {
+                advance(p);
+                isWildcard = true;
+            }
+        }
+        if (!isWildcard) pattern = ternary(p);
+
+        consume(p, TOKEN_ARROW, "Expect '=>' after match pattern.");
+
+        StmtList *body = NULL;
+        if (match(p, 1, TOKEN_LEFT_BRACE)) {
+            body = block(p);
+        } else {
+            body = createStmtList();
+            appendStmt(body, statement(p));
+        }
+        match(p, 1, TOKEN_COMMA); // optional separator
+
+        if (isWildcard) {
+            if (defaultCase) {
+                parserError(p, "Duplicate '_' branch in match.");
+                freeStmtList(defaultCase);
+                freeStmtList(body);
+            } else {
+                defaultCase = body;
+            }
+        } else {
+            appendSwitchCase(cases, pattern, body);
+        }
+        if (p->current == armStart && !isAtEnd(p)) advance(p); // progress guard
+    }
+    consume(p, TOKEN_RIGHT_BRACE, "Expect '}' after match arms.");
+
+    return createSwitchStmt(subject, cases, defaultCase, keyword.line, 0);
+}
+
 static Stmt *varDecl(Parser *p) {
   bool is_const = (previous(p).type == TOKEN_CONST);
   
@@ -1340,6 +1458,8 @@ static Stmt *statement(Parser *p) {
     return whileStmt(p);
   if (match(p, 1, TOKEN_SWITCH))
     return switchStmt(p);
+  if (match(p, 1, TOKEN_MATCH))
+    return matchStmt(p);
   if (match(p, 1, TOKEN_RESILIENT))
     return resilientStmt(p);
   if (match(p, 1, TOKEN_TRY))
@@ -1720,6 +1840,7 @@ static Expr *cloneSimpleExpr(Expr *expr) {
 
 static Expr *assignment(Parser *p) {
   Expr *expr = actorMessaging(p);
+  if (!expr) return NULL;
 
   if (match(p, 12, TOKEN_EQUAL, TOKEN_PLUS_EQUAL, TOKEN_MINUS_EQUAL,
             TOKEN_STAR_EQUAL, TOKEN_SLASH_EQUAL, TOKEN_PERCENT_EQUAL,
@@ -2131,6 +2252,16 @@ static char* unescapeStringLiteral(const char* start, int len, int* outLen) {
     return out;
 }
 static Expr *primary(Parser *p) {
+  if (match(p, 1, TOKEN_SPAWN)) {
+    // spawn <expr>: the runtime is synchronous, so this simply
+    // evaluates its operand (actor construction is already
+    // immediate; there are no fibers to launch it onto). It
+    // exists so documented examples (`let c = spawn Counter();`)
+    // run as written. Delegating to unary() keeps postfix calls
+    // binding to the operand: spawn Counter() constructs.
+    return unary(p);
+  }
+
   if (match(p, 1, TOKEN_COMPTIME)) {
     consume(p, TOKEN_LEFT_BRACE, "Expect '{' after 'comptime'.");
     StmtList *body = block(p);
@@ -2465,7 +2596,10 @@ static Expr *primary(Parser *p) {
   }
 
   parserError(p, "Expect expression.");
-  return NULL;
+  // Recovery literal instead of NULL: callers (assignment,
+  // list literals, binary chains) assume non-NULL. The parse
+  // has already failed (hadError), so this node never runs.
+  return createLiteralExpr(NULL_VAL, p->current > 0 ? previous(p).line : 0, 0);
 }
 
 static Stmt *policyDecl(Parser *p) {

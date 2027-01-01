@@ -54,6 +54,46 @@ extern Value native_clock(int argCount, Value* args);
 extern Value nativeLoadConfig(int argCount, Value *args);
 
 
+// --- Channels -------------------------------------------------
+// Buffered FIFO queues (ObjChannel). Construction is Channel(cap);
+// send/receive go through the actor messaging operators (! and ?,
+// handled in actorDispatch), which never block in this
+// synchronous runtime: sending to a full channel or receiving
+// from an empty one is a loud (catchable) runtime error.
+static Value native_Channel(int argCount, Value* args) {
+    if (argCount != 1) {
+        runtimeError(&vm, "Channel expects 1 argument (capacity).");
+        return NIL_VAL;
+    }
+    if (!IS_NUMBER(args[0])) {
+        runtimeError(&vm, "Channel capacity must be a number.");
+        return NIL_VAL;
+    }
+    int capacity = (int)AS_NUMBER(args[0]);
+    if (capacity < 0) {
+        runtimeError(&vm, "Channel capacity must be >= 0.");
+        return NIL_VAL;
+    }
+    return OBJ_VAL(newChannel(capacity));
+}
+
+static Value native_chan_close(int argCount, Value* args) {
+    if (argCount != 1 || !IS_CHANNEL(args[0])) {
+        runtimeError(&vm, "chan_close expects a channel.");
+        return NIL_VAL;
+    }
+    AS_CHANNEL(args[0])->isClosed = true;
+    return NIL_VAL;
+}
+
+static Value native_chan_len(int argCount, Value* args) {
+    if (argCount != 1 || !IS_CHANNEL(args[0])) {
+        runtimeError(&vm, "chan_len expects a channel.");
+        return NIL_VAL;
+    }
+    return NUMBER_VAL((double)AS_CHANNEL(args[0])->count);
+}
+
 static Value native_len(int argCount, Value* args) {
     if (argCount < 1) return NUMBER_VAL(0);
     if (IS_STRING(args[0])) return NUMBER_VAL((double)AS_STRING(args[0])->length);
@@ -61,6 +101,7 @@ static Value native_len(int argCount, Value* args) {
          return NUMBER_VAL((double)AS_LIST(args[0])->count);
     }
     if (IS_DICTIONARY(args[0])) return NUMBER_VAL((double)AS_DICTIONARY(args[0])->items.count);
+    if (IS_CHANNEL(args[0])) return NUMBER_VAL((double)AS_CHANNEL(args[0])->count);
     if (IS_TENSOR(args[0])) {
         ObjTensor* t = AS_TENSOR(args[0]);
         return NUMBER_VAL((t->dimCount > 0 && t->dims) ? (double)t->dims[0] : (double)t->size);
@@ -362,6 +403,10 @@ void registerStdLib(VM* pVM) {
     tableSet(&pVM->globals, stdName, OBJ_VAL(stdMod));
     pop(pVM);
     pop(pVM);
+
+    defineNative(pVM, "Channel", native_Channel);
+    defineNative(pVM, "chan_close", native_chan_close);
+    defineNative(pVM, "chan_len", native_chan_len);
 
     defineNative(pVM, "clock", native_clock);
     defineNative(pVM, "len", native_len);

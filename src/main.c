@@ -32,6 +32,8 @@
 #include "memory.h"
 #include "type_checker.h"
 #include "optimizer.h"
+#include "ir.h"
+#include "ir_opt.h"
 #include "file_utils.h"
 #include "prm/prm.h"
 #include "formatter.h"
@@ -471,6 +473,14 @@ static int dispatchPRM(int argc, char* argv[]) {
         return 0;
     }
 
+    // prox --help / -h shows the compiler usage (handled in
+    // main after dispatch declines). prm --help and
+    // prox prm --help still show PRM help via isPrm below.
+    if (!isPrm && sub &&
+        (strcmp(sub, "--help") == 0 || strcmp(sub, "-h") == 0)) {
+        return 0;
+    }
+
     // Recognize all PRM subcommands
     int knownPrmCmd = (
         strcmp(sub, "version")  == 0 || strcmp(sub, "--version") == 0 || strcmp(sub, "-v") == 0 ||
@@ -678,6 +688,20 @@ static int dispatchPRM(int argc, char* argv[]) {
 }
 
 
+static void printProxUsage(void) {
+  printf("ProXPL v%s (\"%s\") — prox compiler & runtime\n\n", PROXPL_VERSION_STRING, PROXPL_VERSION_CODENAME);
+  printf("Usage:\n");
+  printf("  prox <file.prox>            Run a program\n");
+  printf("  prox run <file.prox>        Run a program (same)\n");
+  printf("  prox                        Start the REPL (interactive)\n");
+  printf("  prox --check <file.prox>    Parse + type-check only (no execution)\n");
+  printf("  prox inspect <file> <fmt>   Dump --bytecode / --ir / --optimized-ir / --ast\n");
+  printf("  prox fmt [--check] [path]   Format source files in place\n");
+  printf("  prox prm <command>          Project/package commands (prox prm help)\n");
+  printf("  prox --version              Print version\n");
+  printf("\nExit codes: 0 ok, 64 usage, 65 parse/type error, 70 runtime error, 74 unreadable file.\n");
+}
+
 int main(int argc, char* argv[]) {
   // Check for fmt or --version first
   if (argc >= 2) {
@@ -713,6 +737,14 @@ int main(int argc, char* argv[]) {
 
   // Try PRM dispatch first (handles prm.bat -> proxpl.exe delegation)
   if (dispatchPRM(argc, argv)) {
+    freeVM(&vm);
+    return 0;
+  }
+
+  // Compiler usage for prox --help / -h (see carve-out in
+  // dispatchPRM; PRM invocations never reach here).
+  if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
+    printProxUsage();
     freeVM(&vm);
     return 0;
   }
@@ -810,11 +842,25 @@ int main(int argc, char* argv[]) {
       
       if (strcmp(format, "--ast") == 0 || strcmp(format, "--typed-ast") == 0) {
           printf("[Inspector] AST Dump:\n");
-          // AST printing goes here when printStmtList is implemented
-          printf("<AST representation of %d statements>\n", program->count);
+          printf("Parsed %d top-level statement(s) successfully. (AST printing is not implemented.)\n", program->count);
       } else if (strcmp(format, "--ir") == 0 || strcmp(format, "--optimized-ir") == 0) {
-          printf("[Inspector] IR Dump:\n");
-          printf("<IR representation>\n");
+          bool optimized = strcmp(format, "--optimized-ir") == 0;
+          printf("[Inspector] %sIR Dump:\n", optimized ? "Optimized " : "");
+          IRModule* irModule = generateSSA_IR(program);
+          if (!irModule) {
+              fprintf(stderr, "[Inspector] IR generation failed.\n");
+          } else {
+              if (optimized) {
+                  for (int i = 0; i < irModule->funcCount; i++) {
+                      IRFunction* irFunc = irModule->functions[i];
+                      if (!irFunc) continue;
+                      constantFold(irFunc);
+                      deadCodeElimination(irFunc);
+                  }
+              }
+              dumpIR(irModule);
+              freeIRModule(irModule);
+          }
       } else if (strcmp(format, "--bytecode") == 0) {
           printf("[Inspector] Bytecode Dump:\n");
           fflush(stdout);
@@ -842,7 +888,7 @@ int main(int argc, char* argv[]) {
           printf("[Inspector] Bytecode dump complete.\n");
           fflush(stdout);
       } else if (strcmp(format, "--llvm") == 0) {
-          printf("[Inspector] LLVM IR Dump functionality will go here.\n");
+          printf("[Inspector] LLVM output requires an LLVM-enabled build (CMake -DPROX_REQUIRE_LLVM=ON).\n");
       } else {
           fprintf(stderr, "[Inspector] Unknown format: %s\n", format);
       }

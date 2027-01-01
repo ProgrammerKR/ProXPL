@@ -1,6 +1,6 @@
 # ProXPL Feature Status & Implementation Matrix
 
-**Version**: v1.7.0 (Verified Core)  
+**Version**: v1.8.0 (Concurrency)  
 **Last Updated**: 2026-12-11  
 **Status**: Active Living Specification
 
@@ -53,7 +53,7 @@ This document provides a transparent and authoritative audit of all language fea
 | **Type System** | Static type checking, type inference, symbol table | `✅ Production` | v0.8.0 | Multi-pass compile-time type validation |
 | **FFI** | Native C interop via `extern "lib" "func" func name(args)` | `✅ Production` | v0.9.0 | Windows `.dll` & Linux/macOS `.so` loading |
 | **Async / Await** | `async func`, `await promise` | `🟡 Beta` | v1.5.0 | Basic event loop & coroutine infrastructure |
-| **Concurrency** | Channels, Actor model (`actor`, `receive`, `!`, `?`), Task groups | `🟡 Beta` | v1.6.4 | Mailbox and channel primitives undergoing hardening |
+| **Concurrency** | Channels, Actor model (`actor`, `receive`, `!`, `?`), Task groups | `🟡 Beta` | v1.8.0 | Synchronous semantics everywhere (v1.8.0): actors handle messages immediately in the sender's thread (receive errors are catchable exceptions), `spawn` parses and evaluates its operand (actor construction is already immediate), channels are capacity-bounded buffers (`Channel(cap)`, `!`/`?` send/receive, `chan_close`/`chan_len`; full/empty on open channels are catchable errors, closed channels drain buffered values then reject sends). Deterministic and single-threaded; true fibers/an asynchronous mailbox remain an owner decision |
 | **Compile-Time Eval** | `comptime { ... }` blocks | `🟡 Beta` | v1.6.4 | Constant folding and expression pre-computation |
 
 ---
@@ -96,7 +96,8 @@ This document provides a transparent and authoritative audit of all language fea
 
 ## 🗺️ Roadmap Target Alignments
 
-- **v1.7.0** (Current - Verified Core): Bytecode verifier, wired static type checking with spelling-aware numeric literals, per-VM garbage collection (issue #39), FFI full-width returns, IR scope fixes, and CMake builds without LLVM.
+- **v1.8.0** (Current - Concurrency): Actors with `!`/`?` synchronous messaging, `spawn`, enums, `match`, channels, class field initializers, `--check` CLI, REPL rework (multiline echo), real `prox inspect --ir`, and a real PRM core with lockfiles, on top of v1.7.0's Verified Core.
+- **v1.7.0** (Verified Core): Bytecode verifier, wired static type checking with spelling-aware numeric literals, per-VM garbage collection (issue #39), FFI full-width returns, IR scope fixes, and CMake builds without LLVM.
 - **v1.6.5** (Previous - Hardened Core): Repository-wide compiler/VM/GC/stdlib hardening, unified version reporting, documentation refresh, and 54/54 CTest suite passing.
 - **v1.7.0** (Q4 2026): LSP v2 (full semantic tokens & diagnostics), PRM Central Registry MVP, Macro system.
 - **v1.9.0** (2027): Chrono-native GC runtime, Distributed node networking, LLVM AOT production release.

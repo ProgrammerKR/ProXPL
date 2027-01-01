@@ -1,0 +1,106 @@
+// Regression tests for instance field initializers in classes.
+//
+// `let y = 42;` in a class body was silently dropped (the
+// var-decl is skipped during class codegen), so reads failed
+// with "Undefined property" despite the initializer. Field
+// initializers now run as this.<field> assignments in
+// declaration order at the front of init — synthesized when
+// the class has no explicit init, prepended when it does.
+// Fields without initializers keep the previous semantics:
+// unset reads are "Undefined property" errors.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+// Synthesized init: no explicit init declared.
+class Point {
+    let x = 3;
+    let y = 4;
+    func sum() { return this.x + this.y; }
+}
+let p = Point();
+assertEq(p.x, 3, "field initializer runs without explicit init");
+assertEq(p.sum(), 7, "methods see initialized fields");
+
+// Explicit init: field assignments run first, in order.
+class WithInit {
+    let base = 40;
+    let derived = this.base + 2;
+    func init(extra) {
+        this.total = this.derived + extra;
+    }
+    func getTotal() { return this.total; }
+}
+let w = WithInit(8);
+assertEq(w.getTotal(), 50, "field inits precede explicit init body (40+2+8)");
+assertEq(w.derived, 42, "later initializer reads earlier field via this");
+
+// Fields without initializers stay unset (previous semantics).
+class Bare {
+    let unset;
+    func get() { return this.unset; }
+}
+let bareMsg = "";
+try {
+    let v = Bare().get();
+} catch (e) {
+    bareMsg = e;
+}
+assertEq(bareMsg, "Undefined property 'unset'.",
+         "uninitialized field read still errors");
+
+// Mixed: initialized and uninitialized fields side by side.
+class Mixed {
+    let a = 1;
+    let b;
+    func getA() { return this.a; }
+}
+assertEq(Mixed().getA(), 1, "initialized field works beside uninitialized one");
+
+// Static fields are unaffected (they set class properties).
+class WithStatic {
+    static let version = 2;
+    let own = 5;
+}
+assertEq(WithStatic.version, 2, "static field initializer still sets the class property");
+assertEq(WithStatic().own, 5, "instance field initializer beside static");
+
+// Inheritance: parent methods inherited; parent's synthesized
+// init is shadowed by the child's (same rule as explicit
+// init — there is no automatic super-init chaining).
+class Parent {
+    let p = 1;
+    func who() { return "parent"; }
+}
+class Child extends Parent {
+    let c = 2;
+    func getC() { return this.c; }
+}
+let child = Child();
+assertEq(child.getC(), 2, "child field initializer runs");
+assertEq(child.who(), "parent", "parent methods inherited");
+
+let shadowMsg = "";
+try {
+    let v = child.p;
+} catch (e) {
+    shadowMsg = e;
+}
+assertTrue(len(shadowMsg) > 0, "parent field unset when child init shadows parent init");
+
+print("ALL CLASS FIELD INIT TESTS PASSED");

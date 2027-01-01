@@ -801,6 +801,31 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
 }
 
 // Helper to generate function code
+// Append `this.<field> = <initializer>` expression statements
+// for every instance field with an initializer in items,
+// moving each initializer expr out of its field stmt (which is
+// nulled so AST ownership stays single). With nilFill, fields
+// without initializers get an explicit null assignment
+// (actor semantics); without it they are left unset (class
+// semantics: reading an unset field is an error).
+static void appendFieldInitAssignments(StmtList* body, StmtList* items, bool nilFill) {
+    if (!items) return;
+    for (int i = 0; i < items->count; i++) {
+        Stmt* field = items->items[i];
+        if (field->type != STMT_VAR_DECL || field->as.var_decl.isStatic) continue;
+        Expr* value = field->as.var_decl.initializer;
+        if (!value) {
+            if (!nilFill) continue;
+            value = createLiteralExpr(NIL_VAL, field->line, 0);
+        } else {
+            field->as.var_decl.initializer = NULL; // moved into the assignment
+        }
+        Expr* setExpr = createSetExpr(createThisExpr(field->line, 0),
+                                      field->as.var_decl.name, value, field->line, 0);
+        appendStmt(body, createExpressionStmt(setExpr, field->line, 0));
+    }
+}
+
 static void genFunction(BytecodeGen* gen, Stmt* stmt, bool defineVar) {
     genFunctionWithRole(gen, stmt, defineVar, !defineVar);
 }
@@ -1382,6 +1407,27 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                 addLocal(gen, "super");
             }
 
+            // Instance field initializers (`let y = 42;` in a
+            // class body) were silently dropped before: the
+            // var-decl is skipped in the loop below, so reads
+            // failed with "Undefined property". They now run as
+            // this.<field> assignments at the front of init
+            // (synthesized when the class has no explicit init).
+            Stmt* initMethod = NULL;
+            bool hasFieldInits = false;
+            if (stmt->as.class_decl.methods) {
+                for (int i = 0; i < stmt->as.class_decl.methods->count; i++) {
+                    Stmt* m = stmt->as.class_decl.methods->items[i];
+                    if (m->type == STMT_VAR_DECL && !m->as.var_decl.isStatic &&
+                        m->as.var_decl.initializer) {
+                        hasFieldInits = true;
+                    } else if (m->type == STMT_FUNC_DECL && m->as.func_decl.name &&
+                               strcmp(m->as.func_decl.name, "init") == 0) {
+                        initMethod = m;
+                    }
+                }
+            }
+
             // Methods
             if (stmt->as.class_decl.methods) {
                 if (isLocalClass) {
@@ -1391,6 +1437,17 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                      emitConstOpIdx(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, nameConst, stmt->line);
                 }
                 
+                if (hasFieldInits && !initMethod) {
+                    StmtList* initBody = createStmtList();
+                    appendFieldInitAssignments(initBody, stmt->as.class_decl.methods, false);
+                    Stmt* initFn = createFuncDeclStmt("init", createStringList(), initBody,
+                                                      false, ACCESS_PUBLIC, false, false, NULL, NULL, NULL, stmt->line, 0);
+                    genFunction(gen, initFn, false);
+                    freeStmt(initFn);
+                    Value mNameVal = OBJ_VAL(copyString("init", 4));
+                    emitConstOp(gen, OP_METHOD, OP_METHOD_LONG, mNameVal, stmt->line);
+                }
+
                 for (int i=0; i < stmt->as.class_decl.methods->count; i++) {
                      Stmt* methodStmt = stmt->as.class_decl.methods->items[i];
                      if (methodStmt->type == STMT_VAR_DECL) {
@@ -1404,8 +1461,40 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                          continue;
                      }
                      
-                     // Pass false to not define local/global var, just leave closure on stack
-                     genFunction(gen, methodStmt, false);
+                     if (hasFieldInits && methodStmt == initMethod) {
+                         // Emit the user's init with field
+                         // assignments prepended. Body items move
+                         // into a new list (original body nulled);
+                         // params are borrowed from the user stmt.
+                         StmtList* merged = createStmtList();
+                         appendFieldInitAssignments(merged, stmt->as.class_decl.methods, false);
+                         StmtList* userBody = methodStmt->as.func_decl.body;
+                         if (userBody) {
+                             for (int j = 0; j < userBody->count; j++) {
+                                 appendStmt(merged, userBody->items[j]);
+                             }
+                             userBody->count = 0; // items moved out
+                         }
+                         methodStmt->as.func_decl.body = NULL;
+                         // Free the emptied shell list itself
+                         // (its items moved into merged above);
+                         // leaving it to the nulled pointer leaks
+                         // the list struct + items array.
+                         free(userBody->items);
+                         free(userBody);
+                         Stmt* shell = createFuncDeclStmt("init", methodStmt->as.func_decl.params, merged,
+                                                          methodStmt->as.func_decl.isAsync,
+                                                          methodStmt->as.func_decl.access,
+                                                          methodStmt->as.func_decl.isStatic,
+                                                          methodStmt->as.func_decl.isAbstract,
+                                                          NULL, NULL, NULL, methodStmt->line, 0);
+                         genFunction(gen, shell, false);
+                         shell->as.func_decl.params = NULL; // borrowed
+                         freeStmt(shell);
+                     } else {
+                         // Pass false to not define local/global var, just leave closure on stack
+                         genFunction(gen, methodStmt, false);
+                     }
                      
                      Value mNameVal = OBJ_VAL(copyString(methodStmt->as.func_decl.name, strlen(methodStmt->as.func_decl.name)));
                      emitConstOp(gen, OP_METHOD, OP_METHOD_LONG, mNameVal, methodStmt->line);
@@ -1661,18 +1750,7 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             // of the field stmts (which are nulled) into this body.
             {
                 StmtList* initBody = createStmtList();
-                StmtList* fields = stmt->as.actor_decl.fields;
-                if (fields) {
-                    for (int i = 0; i < fields->count; i++) {
-                        Stmt* field = fields->items[i];
-                        Expr* value = field->as.var_decl.initializer;
-                        field->as.var_decl.initializer = NULL; // moved
-                        if (!value) value = createLiteralExpr(NIL_VAL, field->line, 0);
-                        Expr* setExpr = createSetExpr(createThisExpr(field->line, 0),
-                                                      field->as.var_decl.name, value, field->line, 0);
-                        appendStmt(initBody, createExpressionStmt(setExpr, field->line, 0));
-                    }
-                }
+                appendFieldInitAssignments(initBody, stmt->as.actor_decl.fields, true);
                 Stmt* initFn = createFuncDeclStmt("init", createStringList(), initBody,
                                                   false, ACCESS_PUBLIC, false, false, NULL, NULL, NULL, stmt->line, 0);
                 genFunction(gen, initFn, false);

@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![ProXPL CI](https://github.com/ProgrammerKR/ProXPL/actions/workflows/build.yml/badge.svg)](https://github.com/ProgrammerKR/ProXPL/actions/workflows/build.yml)
 [![Tests](https://img.shields.io/badge/tests-54%20passing-blue.svg)](tests/CMakeLists.txt)
-[![Version](https://img.shields.io/badge/version-1.7.0-green.svg)](https://github.com/ProgrammerKR/ProXPL/releases)
+[![Version](https://img.shields.io/badge/version-1.8.0-green.svg)](https://github.com/ProgrammerKR/ProXPL/releases)
 [![PRM Registry](https://img.shields.io/badge/PRM-Registry%20v1.0-orange.svg)](registry/REGISTRY_SPEC.md)
 [![Platform](https://img.shields.io/badge/platform-win%20%7C%20linux%20%7C%20macos-lightgrey.svg)]()
 
@@ -66,7 +66,7 @@ ProXPL is implemented entirely in **C/C++** with zero runtime dependencies, maki
 | 🔀 **Channels & Actors** | Concurrency | 🟡 **Beta** | Mailboxes, actor message passing (`!`, `?`), task groups |
 | ⚡ **LLVM AOT Backend** | Compiler | 🟡 **Beta** | LLVM IR generation implemented; standalone native linking in progress |
 | 🔒 **Taint Security Analysis** | Security | 🟡 **Beta** | Compile-time taint tracking; runtime enforcement in progress |
-| 📦 **PRM Package Manager** | Tooling | 🟡 **Beta** | Local package management works; central registry scheduled for v1.7.0 |
+| 📦 **PRM Package Manager** | Tooling | 🟡 **Beta** | Local package management works (`prox prm ...`, lockfiles); central registry scheduled |
 | 🔍 **Language Server (LSP)** | Tooling | 🔵 **Planned** | Basic keyword completion exists; full LSP v2 in active development |
 | ⏳ **Chrono-Native Logic** | Paradigm | 🔵 **Planned** | Syntax parsed (`temporal`, `decay`); runtime planned for v1.9.0 |
 | 🌌 **Quantum-Ready Syntax** | Paradigm | 🔵 **Planned** | Frontend AST syntax placeholder for future QASM integration |
@@ -617,7 +617,8 @@ See [BENCHMARKS.md](BENCHMARKS.md) for detailed performance comparisons.
   - **LSP v2**: Semantic tokens, code actions, rename, and references. ✅
   - **Compile-Time Evaluation**: `comptime` function and expression evaluation. ✅
 
-- **v1.7.0 (Current - Verified Core)**:
+- **v1.8.0 (Current - Concurrency)**: Synchronous actors with `!`/`?` messaging, `spawn`, capacity-bounded channels, `enum`/`match`, class field initializers, `--check`, REPL rework, real PRM with lockfiles, and fuzz-hardened parsing, on top of v1.7.0.
+- **v1.7.0 (Verified Core)**:
   - **Bytecode Verifier**: Decode + CFG dataflow verification of every loaded chunk (opcode legality, bounds, jump alignment, stack-depth consistency) with a `PROXPL_NO_VERIFY=1` escape hatch. ✅
   - **Wired Static Typing**: `checkTypes` now runs in the CLI, `interpretAST`, and module imports; numeric literals are typed INT/FLOAT by spelling; return annotations are enforced. ✅
   - **Per-VM Garbage Collection**: Collector state, byte accounting, and root marking are strictly per-VM instance (issue #39), with a two-instance regression test. ✅
@@ -633,6 +634,15 @@ See [BENCHMARKS.md](BENCHMARKS.md) for detailed performance comparisons.
 - 📋 **v1.8.0** — ProX Studio Alpha, PRM Registry, Testing Framework, Macros (see [FEATURE_STATUS.md](FEATURE_STATUS.md)).
 - 📋 **[v1.9.0](docs/releases/v1.9.0.md)** — Distributed Runtime Scaling, Cross-Compilation, Embedded API, Security Hardening.
 - 🚀 **[v2.0.0](docs/releases/v2.0.0.md)** — Self-Hosting Compiler, JIT Compiler, Effect System, Production Stable.
+
+## 📝 Recent Changes (v1.8.0)
+
+- **Actors, Channels, Enums, Match**: Synchronous `!`/`?` actor messaging with catchable unhandled-message errors, `spawn` syntax, capacity-bounded channels (`Channel(cap)` + `chan_close`), `enum` constants, and `match` desugared to `switch`.
+- **Class Field Initializers**: `let y = 42;` in a class body now initializes the field at construction instead of being silently dropped.
+- **CLI & REPL**: `prox --help` shows real usage; `prox inspect --ir` dumps real SSA IR; `--check` validates without running; the REPL supports multi-line input, auto-semicolons, and echoes expression results; collections print recursively.
+- **PRM**: `prox prm <cmd>` with real test/clean/watch/install/remove/update/outdated/audit and lockfiles.
+- **Robustness**: Fuzz-found parser crashes/hang (inputs `=`, `[`, `enum""`) fixed, plus an optimizer uninitialized-flag UB fix.
+- See [v1.8.0 Release Notes](docs/releases/v1.8.0.md) and the full [CHANGELOG.md](CHANGELOG.md) for more details.
 
 ## 📝 Recent Changes (v1.7.0)
 

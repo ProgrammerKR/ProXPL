@@ -2,6 +2,20 @@
 
 All notable changes to the ProXPL programming language will be documented in this file.
 
+## [1.8.0] - 2027-01-01
+### Added
+- **Actors**: Synchronous `!`/`?` message passing (`OP_ACTOR_SEND`/`OP_ACTOR_REQUEST`) with `receive` handlers matched by tag, by payload type, then wildcard. Unhandled messages raise catchable exceptions; `spawn expr` parses and evaluates its operand (actor construction is already immediate; there is no fiber/scheduler).
+- **Enums & Match**: `enum` declarations desugar to static class constants (auto-numbering with explicit numeric overrides); `match` statements desugar to `switch` with equality patterns and `_` wildcard. Binder patterns and match-as-expression are documented limitations.
+- **Channels**: `Channel(capacity)` buffered queues with `!` send / `?` receive, `chan_close`/`chan_len`, and `len()` support. Full/empty synchronous operations fail loudly and catchably instead of blocking.
+- **Class Field Initializers**: `let y = expr;` in a class body now runs in `init` (synthesized when none is declared, otherwise prepended). Fields without initializers keep the previous unset semantics.
+- **CLI**: `prox --help` prints real compiler usage; `prox inspect --ir`/`--optimized-ir` dump real SSA IR (with constant folding and dead-code elimination); honest `--ast`/`--llvm` messages. `prox --check` validates without executing (0/65/74), including `prox run --check <file>`.
+- **Printing & REPL**: Collections print recursively (`[1, "a", [2]]`); the REPL handles multi-line input with `...` continuations, auto-semicolons, and echoes bare expression results.
+- **PRM**: `prox prm <cmd>` dispatch with real `test`/`clean`/`watch`/`install`/`remove`/`list`/`update`/`outdated`/`audit`/`config`/`cache`/`link`/`unlink`/`exec`/`why`, plus a lockfile created on install and refreshed on update.
+### Fixed
+- **Parser Robustness**: Fuzz-found crashes on malformed input (`=`, `[` alone) and hangs on `enum""` fixed; `primary()` can no longer return NULL. New `tests/language/test_parser_robustness.prox` locks this in via subprocess fixtures.
+- **Optimizer UB**: Folded literals now propagate the `isFloatLiteral` spelling flag (was uninitialized memory read by the type checker under UBSan).
+- Tests: 4 new language suites (actors+spawn, enums/match, channels, class field initializers, parser robustness) plus check-flag, print-value, and REPL transcript tests.
+
 ## [1.7.0] - 2027-01-01
 ### Added
 - **Bytecode Verifier**: Decode pass (opcode legality, truncation, constant bounds, jump alignment, tensor/upvalue limits, handler ranges) plus CFG dataflow stack-depth propagation, run before execution in `interpret`, `interpretChunk`, `interpretAST`, and `OP_USE`. `PROXPL_NO_VERIFY=1` disables it. New `tests/vm/verifier_test.c` (18 checks).

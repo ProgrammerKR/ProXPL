@@ -9,7 +9,7 @@
 
 #include "prox/version.h"
 
-#define PROXPL_VERSION_CODENAME "Verified Core"
+#define PROXPL_VERSION_CODENAME "Concurrency"
 
 #include <stdbool.h>
 #include <stddef.h>

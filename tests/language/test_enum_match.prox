@@ -1,0 +1,143 @@
+// Regression tests for enum declarations and match statements.
+//
+// `enum` had a scanner token but no parser routing (parse
+// error). Enums now desugar to a class with static constant
+// fields, so Color.Red reads as a static and members are plain
+// integers (auto-incrementing, explicit values honored).
+//
+// `match` likewise had a token but no implementation. Match
+// statements desugar to switch: patterns are equality
+// expressions, `_` is the default branch, bodies are a block
+// or a single statement, and arms never fall through.
+// Binding/destructuring patterns and match-as-expression are
+// not supported (documented subset).
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+enum Color { Red, Green = 10, Blue }
+assertEq(Color.Red, 0, "first member auto-values from 0");
+assertEq(Color.Green, 10, "explicit member value honored");
+assertEq(Color.Blue, 11, "auto-increment resumes after explicit value");
+assertTrue(Color.Red != Color.Green, "members are distinct");
+assertTrue(Color.Red == Color.Red, "member equality is stable");
+
+enum Empty {}
+assertTrue(Empty != null, "empty enum still binds a class");
+
+enum Fruit { Apple = 5, Banana, Cherry = 2, Date }
+assertEq(Fruit.Apple, 5, "explicit start value");
+assertEq(Fruit.Banana, 6, "increment after explicit");
+assertEq(Fruit.Cherry, 2, "later explicit resets the counter");
+assertEq(Fruit.Date, 3, "auto continues from reset counter");
+
+// Enums compose with switch and arithmetic.
+func colorName(c) {
+    switch (c) {
+        case Color.Red: return "red";
+        case Color.Green: return "green";
+        case Color.Blue: return "blue";
+        default: return "unknown";
+    }
+}
+assertEq(colorName(Color.Blue), "blue", "enum member in switch case");
+assertEq(colorName(12345), "unknown", "switch default still works");
+assertEq(Color.Blue + 1, 12, "enum members are integers");
+
+// Function-local enums work like local classes.
+func localEnum() {
+    enum Mode { Off, On }
+    return Mode.On;
+}
+assertEq(localEnum(), 1, "function-local enum");
+
+// --- Match ---
+
+let describeOut = "";
+func describe(c) {
+    match (c) {
+        case Color.Red => describeOut = "red-ish";
+        case Color.Blue => { describeOut = "blue"; }
+        case 99 => describeOut = "ninetynine";
+        _ => describeOut = "other";
+    }
+}
+describe(Color.Red);
+assertEq(describeOut, "red-ish", "match value pattern (enum member)");
+describe(Color.Blue);
+assertEq(describeOut, "blue", "match block body");
+describe(99);
+assertEq(describeOut, "ninetynine", "match computed pattern");
+describe(Color.Green);
+assertEq(describeOut, "other", "match wildcard catches the rest");
+
+// No fallthrough between arms.
+let fall = "";
+match (1) {
+    case 1 => { fall = fall + "a"; }
+    case 2 => { fall = fall + "b"; }
+    _ => { fall = fall + "c"; }
+}
+assertEq(fall, "a", "match arm does not fall through");
+
+// Variable patterns compare by value.
+let limit = 7;
+let limitHit = false;
+match limit {
+    7 => { limitHit = true; }
+    _ => { limitHit = false; }
+}
+assertTrue(limitHit, "match subject without parentheses");
+
+// Returns inside arms behave like switch returns.
+func classify(n) {
+    match (n) {
+        case 0 => return "zero";
+        case 1 => return "one";
+        _ => { return "many"; }
+    }
+    return "unreachable";
+}
+assertEq(classify(0), "zero", "match arm return (first)");
+assertEq(classify(1), "one", "match arm return (second)");
+assertEq(classify(9), "many", "match wildcard block return");
+
+// Computed subject, string patterns, and single-statement bodies.
+let grade = "";
+match (4 + 5) {
+    case 9 => grade = "nine";
+    _ => grade = "nope";
+}
+assertEq(grade, "nine", "match computed subject");
+
+let wordHit = "";
+match ("go") {
+    case "stop" => wordHit = "stop";
+    case "go" => wordHit = "go";
+    _ => wordHit = "???";
+}
+assertEq(wordHit, "go", "match string patterns");
+
+// No matching arm and no wildcard: silently nothing (like switch).
+let untouched = "before";
+match (12345) {
+    case 1 => { untouched = "one"; }
+}
+assertEq(untouched, "before", "unmatched match without wildcard does nothing");
+
+print("ALL ENUM/MATCH TESTS PASSED");

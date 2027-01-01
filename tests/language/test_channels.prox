@@ -1,0 +1,141 @@
+// Regression tests for channels.
+//
+// ObjChannel + newChannel existed but nothing constructed one:
+// no builtin, no opcode, no GC-visible use. Channels are now
+// created with Channel(capacity) and use the actor messaging
+// operators: `ch ! value` enqueues, `ch ? tag` dequeues FIFO.
+// The runtime is synchronous, so send never blocks: full,
+// empty, and closed misuse are loud catchable errors instead
+// of the documented (unbuilt) blocking/fiber semantics.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+let ch = Channel(3);
+assertEq(chan_len(ch), 0, "new channel is empty");
+assertEq(len(ch), 0, "len() works on channels");
+
+ch ! "a";
+ch ! "b";
+ch ! 42;
+assertEq(chan_len(ch), 3, "length tracks enqueues");
+assertEq(len(ch), 3, "len() tracks enqueues");
+
+let first = ch ? "ignored";
+assertEq(first, "a", "FIFO order (first out)");
+assertEq(to_string(ch ? "ignored"), "b", "FIFO order (second out)");
+assertEq(to_string(ch ? "ignored"), "42", "FIFO order (third out, typed payload)");
+assertEq(chan_len(ch), 0, "length tracks dequeues");
+
+// Ring wraparound keeps FIFO order.
+let ring = Channel(2);
+ring ! 1;
+ring ! 2;
+let r1 = ring ? "x";
+ring ! 3;
+let r2 = ring ? "x";
+let r3 = ring ? "x";
+assertEq(to_string([r1, r2, r3]), "[1, 2, 3]", "ring wraparound preserves order");
+
+// Full channel: send is a catchable error, contents untouched.
+let small = Channel(1);
+small ! 1;
+let fullMsg = "";
+try {
+    small ! 2;
+} catch (e) {
+    fullMsg = e;
+}
+assertEq(fullMsg, "Channel full (capacity 1): synchronous send cannot block.",
+         "send to full channel errors");
+assertEq(small ? "x", 1, "queued value survives rejected send");
+
+// Empty channel: receive is a catchable error.
+let emptyMsg = "";
+try {
+    let z = small ? "x";
+} catch (e) {
+    emptyMsg = e;
+}
+assertEq(emptyMsg, "Channel empty: synchronous receive cannot block.",
+         "receive from empty channel errors");
+
+// Close: sends fail, remaining values still drain, then errors.
+let closing = Channel(4);
+closing ! "x";
+closing ! "y";
+chan_close(closing);
+assertEq(closing ? "x", "x", "drain after close (1)");
+assertEq(closing ? "x", "y", "drain after close (2)");
+
+let closedRecvMsg = "";
+try {
+    let z = closing ? "x";
+} catch (e) {
+    closedRecvMsg = e;
+}
+assertEq(closedRecvMsg, "Receive on closed channel.",
+         "receive from drained closed channel errors");
+
+let closedSendMsg = "";
+try {
+    closing ! "z";
+} catch (e) {
+    closedSendMsg = e;
+}
+assertEq(closedSendMsg, "Send on closed channel.",
+         "send to closed channel errors");
+
+// Channels are independent.
+let a = Channel(2);
+let b = Channel(2);
+a ! "only-a";
+assertEq(chan_len(a), 1, "first channel queued");
+assertEq(chan_len(b), 0, "second channel unaffected");
+
+// Constructor and helper argument validation.
+let ctorMsg = "";
+try {
+    let bad = Channel();
+} catch (e) {
+    ctorMsg = e;
+}
+assertTrue(len(ctorMsg) > 0, "Channel() without capacity errors");
+
+let ctorMsg2 = "";
+try {
+    let bad = Channel("three");
+} catch (e) {
+    ctorMsg2 = e;
+}
+assertTrue(len(ctorMsg2) > 0, "Channel(non-number) errors");
+
+let closeMsg = "";
+try {
+    chan_close(42);
+} catch (e) {
+    closeMsg = e;
+}
+assertTrue(len(closeMsg) > 0, "chan_close(non-channel) errors");
+
+// Send expressions evaluate to null.
+let sendResult = ch ! "back-again";
+assertTrue(sendResult == null, "channel send evaluates to null");
+assertEq(ch ? "x", "back-again", "value landed after null-result send");
+
+print("ALL CHANNEL TESTS PASSED");

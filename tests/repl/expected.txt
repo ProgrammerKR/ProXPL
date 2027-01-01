@@ -1,4 +1,4 @@
-ProXPL v1.7.0 REPL
+ProXPL v1.8.0 REPL
 Type 'exit' to quit
 
 > > 42

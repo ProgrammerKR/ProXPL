@@ -1,6 +1,6 @@
 # ProXPL Language Specification
 
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Status:** Stable
 
 Complete grammar, syntax, and semantics of ProXPL.
@@ -88,6 +88,23 @@ try {
 - Static typing with type inference
 - Hindley-Milner style inference
 - Type compatibility rules
+
+### Enums, Actors, Channels, Pattern Matching (v1.8.0)
+- `enum Color { Red, Green = 10, Blue }` — integer constants on a
+  synthesized class; explicit numeric literals resume auto-numbering
+  at value+1.
+- `actor Counter { receive GetCount { ... } }` — synchronous
+  messaging: `c ! Ping` dispatches immediately, `c ? GetCount`
+  returns the handler's value; unhandled messages raise catchable
+  errors. `spawn expr` evaluates its operand (construction is
+  immediate; there is no scheduler yet).
+- `let ch = Channel(2); ch ! 1; let v = ch ? ignored;` — buffered
+  queues; full/empty operations raise catchable errors, `chan_close`
+  drains then rejects.
+- `match (x) { case 1 => ..., _ => ... }` — desugars to `switch`
+  (equality patterns, no fallthrough, no binder patterns).
+
+Full semantics: see the root [SPEC.md](../../SPEC.md) §5.3/§5.5.
 
 ---
 

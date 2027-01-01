@@ -19,7 +19,7 @@ ProXWire provides node-to-node communication and distributed computation primiti
 
 ## Current State
 
-Keywords (`node`, `distributed`) are reserved in the lexer but the runtime execution loop does not yet support message passing or actor semantics.
+Keywords (`node`, `distributed`) are reserved in the lexer but the runtime execution loop does not yet support distributed message passing. Local actor semantics do exist (since v1.8.0): `actor` declarations dispatch `receive` handlers synchronously on `!`/`?` in the sender's thread; see `SPEC.md` §5.3. Distributed (network) actor messaging remains planned.
 
 ---
 

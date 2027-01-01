@@ -175,6 +175,7 @@ typedef enum {
   TOKEN_COMPTIME,
   TOKEN_TASK,
   TOKEN_CHANNEL,
+  TOKEN_SPAWN,
 
   // UI/Frontend Keywords
   TOKEN_UI_APP,

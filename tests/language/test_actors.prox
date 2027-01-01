@@ -192,4 +192,22 @@ try {
 assertEq(badArity, "Expected 0 arguments but got 1.",
          "actor construction takes no arguments");
 
+// spawn: synchronous in this runtime (construction is already
+// immediate), so the documented form runs as written.
+let spawned = spawn Counter();
+spawned ! Increment;
+assertEq(spawned ? GetCount, 1, "spawn constructs an actor instance");
+
+async func docsMain() {
+    let counter = spawn Counter();
+    counter ! Increment;
+    counter ! Increment;
+    counter ! Increment;
+    let value = await counter ? GetCount;
+    return value;
+}
+assertEq(docsMain(), 3, "documented spawn/await example yields 3");
+
+assertEq(spawn 5, 5, "spawn of a plain value evaluates to it");
+
 print("ALL ACTOR TESTS PASSED");
