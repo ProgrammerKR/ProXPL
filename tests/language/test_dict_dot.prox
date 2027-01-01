@@ -1,0 +1,52 @@
+// Regression tests for dictionary dot access: d.key reads
+// d["key"] and d.key = v writes d["key"], mirroring
+// subscript semantics (missing keys read as null). Before
+// this, any property access on a dictionary failed with
+// "Only instances and modules have properties."
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+let d = {"name": "rex", "age": 4};
+
+assertEq(d.name, "rex", "dot read matches subscript read");
+assertEq(d["name"], d.name, "dot and subscript agree");
+assertEq(d.age, 4, "second key reads correctly");
+
+d.age = 5;
+assertEq(d["age"], 5, "dot write visible via subscript");
+
+d.name = "max";
+assertEq(d.name, "max", "overwrite via dot");
+
+d.city = "Lagos";
+assertEq(d.city, "Lagos", "new key created via dot write");
+assertEq(len(d), 3, "length reflects dot-added key");
+
+assertEq(d.missing, null, "missing key reads as null (subscript parity)");
+
+// Chained access through nested dictionaries.
+let cfg = {"server": {"host": "localhost", "port": 8080}};
+assertEq(cfg.server.host, "localhost", "chained dot reads");
+cfg.server.port = 9090;
+assertEq(cfg["server"]["port"], 9090, "chained dot write");
+
+// Stored functions are fetched raw and callable (no binding).
+func bark() { return "woof"; }
+d.sound = bark;
+assertEq(d.sound(), "woof", "stored function callable via dot");
+
+// Dot access composes with instance fields holding dicts.
+class Kennel {
+    init() { this.info = {"GoodBoy": true}; }
+}
+let k = Kennel();
+assertEq(k.info.GoodBoy, true, "instance field dict dot access");
+
+print("ALL DICT DOT TESTS PASSED");

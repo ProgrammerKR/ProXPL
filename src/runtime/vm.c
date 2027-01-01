@@ -1135,6 +1135,12 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
           STORE_FRAME();
           runtimeError(pvm, "Undefined static property '%s' in class '%s'.", name->chars, klass->name->chars);
           return INTERPRET_RUNTIME_ERROR;
+      } else if (IS_DICTIONARY(target)) {
+          // Dictionary dot access mirrors subscript semantics:
+          // d.key reads d["key"]; missing keys yield null.
+          ObjDictionary* dict = AS_DICTIONARY(target);
+          Value value;
+          stackTop[-1] = tableGet(&dict->items, name, &value) ? value : NIL_VAL;
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Only instances and modules have properties.");
@@ -1181,6 +1187,12 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
           STORE_FRAME();
           runtimeError(pvm, "Undefined static property '%s' in class '%s'.", name->chars, klass->name->chars);
           return INTERPRET_RUNTIME_ERROR;
+      } else if (IS_DICTIONARY(target)) {
+          // Dictionary dot access mirrors subscript semantics:
+          // d.key reads d["key"]; missing keys yield null.
+          ObjDictionary* dict = AS_DICTIONARY(target);
+          Value value;
+          stackTop[-1] = tableGet(&dict->items, name, &value) ? value : NIL_VAL;
       } else {
           STORE_FRAME();
           runtimeError(pvm, "Only instances and modules have properties.");
@@ -1201,6 +1213,13 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
           ObjClass* klass = AS_CLASS(stackTop[-2]);
           STORE_FRAME();
           tableSet(&klass->methods, name, stackTop[-1]);
+          Value value = stackTop[-1];
+          stackTop -= 2;
+          PUSH(value);
+      } else if (IS_DICTIONARY(stackTop[-2])) {
+          ObjDictionary* dict = AS_DICTIONARY(stackTop[-2]);
+          STORE_FRAME();
+          tableSet(&dict->items, name, stackTop[-1]);
           Value value = stackTop[-1];
           stackTop -= 2;
           PUSH(value);
@@ -1228,6 +1247,13 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
           ObjClass* klass = AS_CLASS(stackTop[-2]);
           STORE_FRAME();
           tableSet(&klass->methods, name, stackTop[-1]);
+          Value value = stackTop[-1];
+          stackTop -= 2;
+          PUSH(value);
+      } else if (IS_DICTIONARY(stackTop[-2])) {
+          ObjDictionary* dict = AS_DICTIONARY(stackTop[-2]);
+          STORE_FRAME();
+          tableSet(&dict->items, name, stackTop[-1]);
           Value value = stackTop[-1];
           stackTop -= 2;
           PUSH(value);
