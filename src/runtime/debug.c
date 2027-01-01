@@ -118,6 +118,8 @@ int disassembleInstruction(Chunk *chunk, int offset) {
   case OP_TRUE:          return simpleInstruction("OP_TRUE", offset);
   case OP_FALSE:         return simpleInstruction("OP_FALSE", offset);
   case OP_POP:           return simpleInstruction("OP_POP", offset);
+  case OP_ACTOR_SEND:    return simpleInstruction("OP_ACTOR_SEND", offset);
+  case OP_ACTOR_REQUEST: return simpleInstruction("OP_ACTOR_REQUEST", offset);
   case OP_DUP:           return simpleInstruction("OP_DUP", offset);
   case OP_BUILD_LIST:    return byteInstruction("OP_BUILD_LIST", chunk, offset);
   case OP_BUILD_MAP:     return byteInstruction("OP_BUILD_MAP", chunk, offset);

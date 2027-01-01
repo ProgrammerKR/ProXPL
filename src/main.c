@@ -171,52 +171,125 @@ static Token* scanAllTokens(const char* source, int* outCount, bool* outScanErro
   return tokens;
 }
 
+// Net bracket depth of a source fragment, ignoring brackets in
+// strings and comments. The REPL uses it to gather multi-line
+// input until a submission is syntactically complete.
+static int replBracketDepth(const char *s) {
+  int depth = 0;
+  bool inString = false;
+  bool inLineComment = false;
+  bool inBlockComment = false;
+  for (size_t i = 0; s[i] != '\0'; i++) {
+    char c = s[i];
+    if (inLineComment) {
+      if (c == '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (c == '*' && s[i + 1] == '/') { inBlockComment = false; i++; }
+      continue;
+    }
+    if (inString) {
+      if (c == '\\') { if (s[i + 1] != '\0') i++; }
+      else if (c == '"') inString = false;
+      continue;
+    }
+    if (c == '"') inString = true;
+    else if (c == '/' && s[i + 1] == '/') { inLineComment = true; i++; }
+    else if (c == '/' && s[i + 1] == '*') { inBlockComment = true; i++; }
+    else if (c == '(' || c == '{' || c == '[') depth++;
+    else if (c == ')' || c == '}' || c == ']') depth--;
+  }
+  return depth;
+}
+
 static void repl() {
   static char line[65536];
+  static char input[262144];
 
   printf("ProXPL v" PROXPL_VERSION_STRING " REPL\n");
   printf("Type 'exit' to quit\n\n");
 
   for (;;) {
-    printf("> ");
+    input[0] = '\0';
+    bool firstLine = true;
 
-    if (!proxpl_readline(line, sizeof(line))) {
-      printf("\n");
-      break;
+    // Gather one complete submission (possibly several lines).
+    for (;;) {
+      printf(firstLine ? "> " : "... ");
+      fflush(stdout);
+      if (!proxpl_readline(line, sizeof(line))) {
+        printf("\n");
+        return; // EOF ends the session (partial input discarded)
+      }
+      // Line readers on pipes may retain the trailing newline;
+      // submission assembly adds its own, so strip it here.
+      {
+        size_t ll = strlen(line);
+        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) {
+          line[--ll] = '\0';
+        }
+      }
+      if (firstLine && strcmp(line, "exit") == 0) return;
+      if (strlen(input) + strlen(line) + 2 >= sizeof(input)) {
+        fprintf(stderr, "Input too long.\n");
+        input[0] = '\0';
+        break;
+      }
+      strcat(input, line);
+      strcat(input, "\n");
+      firstLine = false;
+      if (replBracketDepth(input) <= 0) break;
     }
+    if (input[0] == '\0') continue;
 
-    // Check for exit command
-    if (strcmp(line, "exit") == 0) {
-      break;
+    // Trim trailing whitespace; skip blank submissions.
+    size_t len = strlen(input);
+    while (len > 0 && (input[len - 1] == ' ' || input[len - 1] == '\t' ||
+                       input[len - 1] == '\r' || input[len - 1] == '\n')) {
+      input[--len] = '\0';
     }
+    if (len == 0) continue;
 
-    // Skip empty lines
-    if (strlen(line) == 0)
-      continue;
+    // Auto-terminate simple statements so bare expressions and
+    // declarations work without a trailing semicolon.
+    if (input[len - 1] != ';' && input[len - 1] != '}') {
+      strcat(input, ";");
+    }
 
     int tokenCount = 0;
     bool scanError = false;
-    Token* tokens = scanAllTokens(line, &tokenCount, &scanError);
+    Token* tokens = scanAllTokens(input, &tokenCount, &scanError);
 
     if (!tokens || scanError) {
       free(tokens);
       continue;
     }
 
-    // Parse
     Parser parser;
-    initParser(&parser, tokens, tokenCount, line);
+    initParser(&parser, tokens, tokenCount, input);
     StmtList *statements = parse(&parser);
     free(tokens);
 
     if (statements == NULL || statements->count == 0) {
-      fprintf(stderr, "Parse error\n");
       if (statements != NULL) freeStmtList(statements);
       continue;
     }
 
     // --- Pipeline: AST -> Bytecode -> VM ---
     optimizeAST(statements);
+
+    // Echo bare expression results (REPL convention), except
+    // print() calls whose output is already visible.
+    bool echoExpr = false;
+    if (statements->count == 1 && statements->items[0]->type == STMT_EXPRESSION) {
+      Expr *e = statements->items[0]->as.expression.expression;
+      bool isPrintCall = e != NULL && e->type == EXPR_CALL &&
+                         e->as.call.callee != NULL &&
+                         e->as.call.callee->type == EXPR_VARIABLE &&
+                         strcmp(e->as.call.callee->as.variable.name, "print") == 0;
+      echoExpr = !isPrintCall;
+    }
 
     ObjFunction* function = newFunction();
     if (function == NULL) {
@@ -225,15 +298,15 @@ static void repl() {
         continue;
     }
     push(&vm, OBJ_VAL(function));
-    
-    if (!generateBytecode(statements, function)) {
+
+    if (!generateBytecodeEx(statements, function, echoExpr)) {
         fprintf(stderr, "Compilation error\n");
         pop(&vm);
         freeStmtList(statements);
         continue;
     }
     pop(&vm);
-    
+
     interpretChunk(&vm, &function->chunk);
 
     freeStmtList(statements);
@@ -241,6 +314,53 @@ static void repl() {
 }
 
 
+
+// Parse + type-check only (no execution). Mirrors runFile's
+// pipeline up to the type checker so the verdict matches a real
+// run: exit 0 when clean, 65 on scan/parse/type errors, 74 when
+// the file cannot be read.
+static int checkFile(const char *path) {
+  char *source = readFile(path);
+  if (source == NULL) {
+    fprintf(stderr, "Could not open file \"%s\".\n", path);
+    return 74;
+  }
+
+  int tokenCount = 0;
+  bool scanError = false;
+  Token* tokens = scanAllTokens(source, &tokenCount, &scanError);
+  if (!tokens || scanError) {
+    free(tokens);
+    trackSource(&vm, source);
+    return 65;
+  }
+
+  Parser parser;
+  initParser(&parser, tokens, tokenCount, source);
+  StmtList *statements = parse(&parser);
+  free(tokens);
+
+  if (parser.hadError || statements == NULL) {
+    if (statements != NULL) freeStmtList(statements);
+    trackSource(&vm, source);
+    return 65;
+  }
+
+  optimizeAST(statements);
+
+  TypeChecker checker;
+  initTypeChecker(&checker);
+  bool typesOk = checkTypes(&checker, statements);
+  int typeErrors = checker.errorCount;
+  freeTypeChecker(&checker);
+  freeStmtList(statements);
+  trackSource(&vm, source);
+  if (!typesOk) {
+    fprintf(stderr, "[Type Error] Type checking failed with %d error(s).\n", typeErrors);
+    return 65;
+  }
+  return 0;
+}
 
 static void runFile(const char *path) {
   char *source = readFile(path);
@@ -331,7 +451,7 @@ static void runFile(const char *path) {
 //   PRM Command Dispatch
 //   Returns 1 if handled as a PRM command, 0 to continue with normal dispatch
 // ============================================================
-static int dispatchPRM(int argc, const char* argv[]) {
+static int dispatchPRM(int argc, char* argv[]) {
     // Check if invoked as "prm" / "prm.exe" / "prm.bat"
     const char* exe = argv[0];
     int isPrm = 0;
@@ -558,7 +678,7 @@ static int dispatchPRM(int argc, const char* argv[]) {
 }
 
 
-int main(int argc, const char *argv[]) {
+int main(int argc, char* argv[]) {
   // Check for fmt or --version first
   if (argc >= 2) {
     if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0 || strcmp(argv[1], "version") == 0) {
@@ -583,6 +703,14 @@ int main(int argc, const char *argv[]) {
   // Register standard library
   registerStdLib(&vm);
 
+  // Support "prox prm <command>" by shifting "prm" into argv[0],
+  // which is how dispatchPRM recognises PRM invocations.
+  if (argc >= 2 && strcmp(argv[1], "prm") == 0) {
+    for (int i = 1; i + 1 < argc; i++) argv[i] = argv[i + 1];
+    argv[0] = "prm";
+    argc--;
+  }
+
   // Try PRM dispatch first (handles prm.bat -> proxpl.exe delegation)
   if (dispatchPRM(argc, argv)) {
     freeVM(&vm);
@@ -602,6 +730,28 @@ int main(int argc, const char *argv[]) {
       pop(&vm); // arg
   }
   pop(&vm); // cliArgs
+
+  // --check: parse + type-check only, no execution. Accepts
+  // both `prox --check <file>` and `prox run --check <file>`.
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--check") == 0) {
+      const char *path = NULL;
+      for (int j = 1; j < argc; j++) {
+        if (strcmp(argv[j], "--check") != 0 && strcmp(argv[j], "run") != 0) {
+          path = argv[j];
+          break;
+        }
+      }
+      if (path == NULL) {
+        fprintf(stderr, "Usage: prox --check <file>\n");
+        freeVM(&vm);
+        return 64;
+      }
+      int rc = checkFile(path);
+      freeVM(&vm);
+      return rc;
+    }
+  }
 
   if (argc == 1) {
     // REPL mode

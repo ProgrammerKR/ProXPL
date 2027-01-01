@@ -106,6 +106,10 @@ struct ObjUpvalue *captureUpvalue(Value *local, VM *vm);
 bool invokeFromClass(struct ObjClass *klass, struct ObjString *name, int argCount, VM *vm);
 bool invoke(struct ObjString *name, int argCount, VM *vm);
 bool callValue(Value callee, int argCount, VM *vm);
+// Synchronous actor message dispatch for OP_ACTOR_SEND /
+// OP_ACTOR_REQUEST. Stack on entry: [receiver, message].
+// Returns false (after runtimeError) when no handler matches.
+bool actorDispatch(VM *vm, bool isRequest);
 void runtimeError(VM* vm, const char* format, ...);
 
 #endif // PROX_VM_H

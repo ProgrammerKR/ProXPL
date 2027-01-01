@@ -483,6 +483,14 @@ static int decodeInstruction(Verifier* v, int ip) {
             v->terminates[ip] = true;
             return 1;
 
+        case OP_ACTOR_SEND:
+        case OP_ACTOR_REQUEST:
+            // [receiver, message] -> [result]; the handler runs
+            // inline through a pushed call frame, like OP_CALL.
+            NEED(2);
+            v->netDelta[ip] = -1;
+            return 1;
+
         case OP_CLASS:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;

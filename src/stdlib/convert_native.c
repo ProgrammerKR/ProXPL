@@ -87,6 +87,11 @@ static Value native_to_string(int argCount, Value* args) {
         snprintf(buffer, sizeof(buffer), "null");
     } else if (IS_STRING(args[0])) {
         return args[0];
+    } else if (IS_LIST(args[0]) || IS_DICTIONARY(args[0]) || IS_TENSOR(args[0])) {
+        char *rendered = valueToCString(args[0]);
+        Value result = OBJ_VAL(copyString(rendered, (int)strlen(rendered)));
+        free(rendered);
+        return result;
     } else {
         snprintf(buffer, sizeof(buffer), "<object>");
     }

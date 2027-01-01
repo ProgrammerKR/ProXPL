@@ -125,6 +125,12 @@ typedef enum {
   OP_LAYER_LONG,
   OP_INTENT_LONG,
   OP_RESOLVER_LONG,
+  // Actor messaging (synchronous dispatch; see actorDispatch in
+  // vm_helpers.c). Stack layout: [receiver, message] -> [result].
+  // The message is a string tag for named sends (counter ! Inc)
+  // or an arbitrary payload value for generic receives.
+  OP_ACTOR_SEND,
+  OP_ACTOR_REQUEST,
   OP_HALT = 0xFF
 } OpCode;
 

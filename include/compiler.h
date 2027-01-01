@@ -39,6 +39,7 @@ ObjFunction* compile(const char *source);
 
 #include "ast.h"
 bool generateBytecode(StmtList* statements, ObjFunction* function);
+bool generateBytecodeEx(StmtList* statements, ObjFunction* function, bool exprAsPrint);
 
 Value evaluateComptime(StmtList* statements);
 

@@ -621,6 +621,8 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       [OP_CATCH] = &&DO_OP_CATCH,
       [OP_END_TRY] = &&DO_OP_END_TRY,
       [OP_THROW] = &&DO_OP_THROW,
+      [OP_ACTOR_SEND] = &&DO_OP_ACTOR_SEND,
+      [OP_ACTOR_REQUEST] = &&DO_OP_ACTOR_REQUEST,
       [OP_INTERFACE] = &&DO_OP_INTERFACE,
       [OP_INTERFACE_LONG] = &&DO_OP_INTERFACE_LONG,
       [OP_TRAIT] = &&DO_OP_TRAIT,
@@ -2373,6 +2375,24 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       }
   }
   
+  CASE_OP(OP_ACTOR_SEND) {
+      STORE_FRAME();
+      if (!actorDispatch(pvm, false)) {
+          return INTERPRET_RUNTIME_ERROR;
+      }
+      LOAD_FRAME();
+      DISPATCH();
+  }
+
+  CASE_OP(OP_ACTOR_REQUEST) {
+      STORE_FRAME();
+      if (!actorDispatch(pvm, true)) {
+          return INTERPRET_RUNTIME_ERROR;
+      }
+      LOAD_FRAME();
+      DISPATCH();
+  }
+
   CASE_OP(OP_MAKE_FOREIGN) {
       if (!IS_STRING(stackTop[-1]) || !IS_STRING(stackTop[-2])) {
           STORE_FRAME();

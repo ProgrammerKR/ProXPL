@@ -371,6 +371,11 @@ void disasm_chunk(const Chunk *chunk) {
                 break;
             case OP_THROW:
                 offset = simple_instruction("OP_THROW", offset);
+            case OP_ACTOR_SEND:
+                offset = simple_instruction("OP_ACTOR_SEND", offset);
+                break;
+            case OP_ACTOR_REQUEST:
+                offset = simple_instruction("OP_ACTOR_REQUEST", offset);
                 break;
             case OP_END_TRY:
                 offset = simple_instruction("OP_END_TRY", offset);

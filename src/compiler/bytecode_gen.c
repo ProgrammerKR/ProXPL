@@ -67,6 +67,9 @@ typedef struct {
     // the stack; at depth 0 a layer is top-level and binds its
     // name as a global instead.
     int contextDepth;
+    // REPL only: emit OP_PRINT instead of OP_POP for top-level
+    // expression statements so bare expressions echo their value.
+    bool exprAsPrint;
 } BytecodeGen;
 
 // --- Forward Declarations ---
@@ -762,11 +765,38 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
              break;
          }
          case EXPR_CRYPTO:
-         case EXPR_ACTOR_SEND:
-         case EXPR_ACTOR_REQUEST:
          default:
              writeChunk(gen->chunk, OP_NIL, expr->line);
-             break; 
+             break;
+         case EXPR_ACTOR_SEND:
+         case EXPR_ACTOR_REQUEST: {
+             // Stack: [receiver, message]. A bare identifier
+             // message (counter ! Increment) is a message tag, not
+             // a variable reference, so it compiles to its name as
+             // a string constant; any other expression form is
+             // evaluated as a payload value. Send and request share
+             // the stack layout; the VM distinguishes them only in
+             // error wording (see actorDispatch).
+             Expr* message = expr->type == EXPR_ACTOR_SEND
+                                 ? expr->as.actor_send.message
+                                 : expr->as.actor_request.message;
+             Expr* receiver = expr->type == EXPR_ACTOR_SEND
+                                  ? expr->as.actor_send.receiver
+                                  : expr->as.actor_request.receiver;
+             genExpr(gen, receiver);
+             if (message && message->type == EXPR_VARIABLE) {
+                 Value tagVal = OBJ_VAL(copyString(message->as.variable.name,
+                                                   (int)strlen(message->as.variable.name)));
+                 int tagConst = addConstant(gen->chunk, tagVal);
+                 emitConstOpIdx(gen, OP_CONSTANT, OP_CONSTANT_LONG, tagConst, expr->line);
+             } else {
+                 genExpr(gen, message);
+             }
+             writeChunk(gen->chunk,
+                        expr->type == EXPR_ACTOR_SEND ? OP_ACTOR_SEND : OP_ACTOR_REQUEST,
+                        expr->line);
+             break;
+         }
     }
 }
 
@@ -882,7 +912,7 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
         }
         case STMT_EXPRESSION: {
             genExpr(gen, stmt->as.expression.expression);
-            writeChunk(gen->chunk, OP_POP, stmt->line);
+            writeChunk(gen->chunk, gen->exprAsPrint ? OP_PRINT : OP_POP, stmt->line);
             break;
         }
         case STMT_PRINT: {
@@ -1598,16 +1628,110 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             break;
         }
 
-        case STMT_ACTOR_DECL:
+        case STMT_ACTOR_DECL: {
+            // Actors compile onto the class machinery: the actor
+            // name binds a class, instances are created by calling
+            // it, field initializers run in a synthesized init
+            // method, and receive handlers become methods named
+            // receive$<Tag> / receive$type:<Type> / receive$* that
+            // OP_ACTOR_SEND / OP_ACTOR_REQUEST dispatch to.
+            Value nameVal = OBJ_VAL(copyString(stmt->as.actor_decl.name, strlen(stmt->as.actor_decl.name)));
+            int nameConst = addConstant(gen->chunk, nameVal);
+            emitConstOpIdx(gen, OP_CLASS, OP_CLASS_LONG, nameConst, stmt->line);
+
+            int classLocalSlot = -1;
+            bool isLocalClass = (gen->compiler->scopeDepth > 0);
+            if (isLocalClass) {
+                 addLocal(gen, stmt->as.actor_decl.name);
+                 classLocalSlot = gen->compiler->localCount - 1;
+            } else {
+                 emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
+            }
+
+            // Load the class so methods can be attached.
+            if (isLocalClass) {
+                 writeChunk(gen->chunk, OP_GET_LOCAL, stmt->line);
+                 writeChunk(gen->chunk, (uint8_t)classLocalSlot, stmt->line);
+            } else {
+                 emitConstOpIdx(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, nameConst, stmt->line);
+            }
+
+            // Synthesized init: this.<field> = <initializer|null>
+            // per declared field. Initializer exprs are moved out
+            // of the field stmts (which are nulled) into this body.
+            {
+                StmtList* initBody = createStmtList();
+                StmtList* fields = stmt->as.actor_decl.fields;
+                if (fields) {
+                    for (int i = 0; i < fields->count; i++) {
+                        Stmt* field = fields->items[i];
+                        Expr* value = field->as.var_decl.initializer;
+                        field->as.var_decl.initializer = NULL; // moved
+                        if (!value) value = createLiteralExpr(NIL_VAL, field->line, 0);
+                        Expr* setExpr = createSetExpr(createThisExpr(field->line, 0),
+                                                      field->as.var_decl.name, value, field->line, 0);
+                        appendStmt(initBody, createExpressionStmt(setExpr, field->line, 0));
+                    }
+                }
+                Stmt* initFn = createFuncDeclStmt("init", createStringList(), initBody,
+                                                  false, ACCESS_PUBLIC, false, false, NULL, NULL, NULL, stmt->line, 0);
+                genFunction(gen, initFn, false);
+                freeStmt(initFn);
+                Value mNameVal = OBJ_VAL(copyString("init", 4));
+                emitConstOp(gen, OP_METHOD, OP_METHOD_LONG, mNameVal, stmt->line);
+            }
+
+            // Receive handlers -> methods (see actorDispatch).
+            StmtList* receives = stmt->as.actor_decl.receives;
+            if (receives) {
+                for (int i = 0; i < receives->count; i++) {
+                    Stmt* recv = receives->items[i];
+                    ReceiveStmt* r = &recv->as.receive_stmt;
+                    StringList* params = createStringList();
+                    char mName[512];
+                    if (r->messageVar) {
+                        appendString(params, r->messageVar);
+                        if (r->messageType && strcmp(r->messageType, "any") != 0) {
+                            snprintf(mName, sizeof(mName), "receive$type:%s", r->messageType);
+                        } else {
+                            snprintf(mName, sizeof(mName), "receive$*");
+                        }
+                    } else {
+                        snprintf(mName, sizeof(mName), "receive$%s",
+                                 r->messageType ? r->messageType : "");
+                    }
+                    Stmt* fn = createFuncDeclStmt(mName, params, r->body,
+                                                  false, ACCESS_PUBLIC, false, false, NULL, NULL, NULL, recv->line, 0);
+                    genFunction(gen, fn, false);
+                    // Body is borrowed from the receive stmt; detach
+                    // it before freeing the synthesized shell.
+                    fn->as.func_decl.body = NULL;
+                    freeStmt(fn);
+                    Value mNameVal = OBJ_VAL(copyString(mName, (int)strlen(mName)));
+                    emitConstOp(gen, OP_METHOD, OP_METHOD_LONG, mNameVal, recv->line);
+                }
+            }
+
+            writeChunk(gen->chunk, OP_POP, stmt->line); // Pop class
+            break;
+        }
+
         case STMT_RECEIVE:
-            // Stubs for future opcode implementations
+            // Only reachable if a receive block escapes the actor
+            // parser checks; the parser rejects those. No-op here.
             break;
             
         default: break;
     }
 }
 
+bool generateBytecodeEx(StmtList* statements, ObjFunction* function, bool exprAsPrint);
+
 bool generateBytecode(StmtList* statements, ObjFunction* function) {
+    return generateBytecodeEx(statements, function, false);
+}
+
+bool generateBytecodeEx(StmtList* statements, ObjFunction* function, bool exprAsPrint) {
     BytecodeGen gen;
     Compiler compiler;
     
@@ -1615,6 +1739,7 @@ bool generateBytecode(StmtList* statements, ObjFunction* function) {
     gen.chunk = &function->chunk;
     gen.hadError = false;
     gen.contextDepth = 0;
+    gen.exprAsPrint = exprAsPrint;
     
     compiler.enclosing = NULL;
     compiler.function = function; 

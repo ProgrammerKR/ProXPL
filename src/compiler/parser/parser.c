@@ -223,9 +223,37 @@ static Token advance(Parser *p) {
   return previous(p);
 }
 
+// UI tag tokens (P, H1, Button, ...) double as ordinary
+// identifiers outside UI declarations: the scanner emits
+// TOKEN_UI_P for a bare `P` in every file, so a class or
+// variable named `P` must not be rejected for that alone.
+static bool isNameTokenType(PxTokenType type) {
+  switch (type) {
+    case TOKEN_IDENTIFIER:
+    case TOKEN_UI_APP: case TOKEN_UI_WINDOW: case TOKEN_UI_CONTAINER:
+    case TOKEN_UI_BUTTON: case TOKEN_UI_TEXT: case TOKEN_UI_INPUT:
+    case TOKEN_UI_IMAGE: case TOKEN_UI_LINK: case TOKEN_UI_LIST:
+    case TOKEN_UI_ITEM: case TOKEN_UI_NAV: case TOKEN_UI_HEADER:
+    case TOKEN_UI_FOOTER: case TOKEN_UI_H1: case TOKEN_UI_H2:
+    case TOKEN_UI_H3: case TOKEN_UI_P: case TOKEN_UI_MAIN:
+    case TOKEN_UI_ASIDE: case TOKEN_UI_SECTION: case TOKEN_UI_TABLE:
+    case TOKEN_UI_THEAD: case TOKEN_UI_TBODY: case TOKEN_UI_TR:
+    case TOKEN_UI_TH: case TOKEN_UI_TD: case TOKEN_UI_VIDEO:
+    case TOKEN_UI_AUDIO: case TOKEN_UI_CANVAS: case TOKEN_UI_PRE:
+    case TOKEN_UI_CODE: case TOKEN_UI_ICON: case TOKEN_UI_FORM:
+    case TOKEN_UI_LABEL: case TOKEN_UI_SELECT: case TOKEN_UI_OPTION:
+    case TOKEN_UI_STATE: case TOKEN_UI_ACTION: case TOKEN_UI_STYLE:
+      return true;
+    default:
+      return false;
+  }
+}
+
 static bool check(Parser *p, PxTokenType type) {
   if (isAtEnd(p))
     return false;
+  if (type == TOKEN_IDENTIFIER && !p->uiEnabled && isNameTokenType(peek(p).type))
+    return true;
   return peek(p).type == type;
 }
 
@@ -247,8 +275,17 @@ static bool match(Parser *p, int count, ...) {
 }
 
 static Token consume(Parser *p, PxTokenType type, const char *message) {
-  if (check(p, type))
-    return advance(p);
+  if (check(p, type)) {
+    Token token = advance(p);
+    if (type == TOKEN_IDENTIFIER && token.type != TOKEN_IDENTIFIER) {
+      /* UI tag consumed as a name: normalize its type in the
+         token stream so all downstream name handling sees a
+         plain identifier. */
+      if (p->current > 0) p->tokens[p->current - 1].type = TOKEN_IDENTIFIER;
+      token.type = TOKEN_IDENTIFIER;
+    }
+    return token;
+  }
   parserError(p, message);
   return peek(p); // Return current token on error
 }
@@ -1315,8 +1352,10 @@ static Stmt *statement(Parser *p) {
     return breakStmt(p);
   if (match(p, 1, TOKEN_CONTINUE))
     return continueStmt(p);
-  if (match(p, 1, TOKEN_RECEIVE))
+  if (match(p, 1, TOKEN_RECEIVE)) {
+    parserError(p, "'receive' blocks are only allowed inside an actor declaration.");
     return receiveStmt(p);
+  }
   if (match(p, 1, TOKEN_PRINT))
     return printStmt(p);
   if (match(p, 1, TOKEN_LEFT_BRACE)) {
@@ -1327,32 +1366,29 @@ static Stmt *statement(Parser *p) {
         return activateStmt(p);
     }
 
-    // UI Declarations
-    if (check(p, TOKEN_UI_APP) || check(p, TOKEN_UI_WINDOW) || 
-        check(p, TOKEN_UI_STATE) || check(p, TOKEN_UI_ACTION) ||
-        check(p, TOKEN_UI_CONTAINER) || check(p, TOKEN_UI_BUTTON) ||
-        check(p, TOKEN_UI_TEXT) || check(p, TOKEN_UI_INPUT) ||
-        check(p, TOKEN_UI_STYLE)) {
-        if (!p->uiEnabled) {
-            parserError(p, "UI components require 'use UI' to be imported.");
-        }
-    }
-    if (match(p, 1, TOKEN_UI_APP)) return uiAppDecl(p);
-    if (match(p, 1, TOKEN_UI_WINDOW)) return uiWindowDecl(p);
-    if (match(p, 1, TOKEN_UI_STATE)) return uiStateDecl(p);
-    if (match(p, 1, TOKEN_UI_ACTION)) return uiActionDecl(p);
+    // UI Declarations. Tag tokens only begin UI declarations in
+    // a file that opted in with `use std.ui;` -- otherwise they
+    // are ordinary identifiers (a class named P, a variable
+    // named Button, ...), handled by the expression path below.
+    if (p->uiEnabled) {
+        if (match(p, 1, TOKEN_UI_APP)) return uiAppDecl(p);
+        if (match(p, 1, TOKEN_UI_WINDOW)) return uiWindowDecl(p);
+        if (match(p, 1, TOKEN_UI_STATE)) return uiStateDecl(p);
+        if (match(p, 1, TOKEN_UI_ACTION)) return uiActionDecl(p);
 
-    // Generic UI Component (fallback for other UI tokens)
-    if (!isUiSoftIdent(p, peek(p).type) &&
-        match(p, 35, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
-              TOKEN_UI_IMAGE, TOKEN_UI_LINK, TOKEN_UI_LIST, TOKEN_UI_ITEM, TOKEN_UI_SECTION,
-              TOKEN_UI_NAV, TOKEN_UI_HEADER, TOKEN_UI_FOOTER, TOKEN_UI_ICON, TOKEN_UI_FORM,
-              TOKEN_UI_LABEL, TOKEN_UI_SELECT, TOKEN_UI_OPTION,
-              TOKEN_UI_TABLE, TOKEN_UI_THEAD, TOKEN_UI_TBODY, TOKEN_UI_TR, TOKEN_UI_TH, TOKEN_UI_TD,
-              TOKEN_UI_VIDEO, TOKEN_UI_AUDIO, TOKEN_UI_CANVAS, TOKEN_UI_PRE, TOKEN_UI_CODE,
-              TOKEN_UI_MAIN, TOKEN_UI_ASIDE,
-              TOKEN_UI_H1, TOKEN_UI_H2, TOKEN_UI_H3, TOKEN_UI_P)) {
-        return uiComponentDecl(p);
+        // Generic UI Component (fallback for other UI tokens)
+        if (match(p, 35, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
+                  TOKEN_UI_IMAGE, TOKEN_UI_LINK, TOKEN_UI_LIST, TOKEN_UI_ITEM, TOKEN_UI_SECTION,
+                  TOKEN_UI_NAV, TOKEN_UI_HEADER, TOKEN_UI_FOOTER, TOKEN_UI_ICON, TOKEN_UI_FORM,
+                  TOKEN_UI_LABEL, TOKEN_UI_SELECT, TOKEN_UI_OPTION,
+                  TOKEN_UI_TABLE, TOKEN_UI_THEAD, TOKEN_UI_TBODY, TOKEN_UI_TR, TOKEN_UI_TH, TOKEN_UI_TD,
+                  TOKEN_UI_VIDEO, TOKEN_UI_AUDIO, TOKEN_UI_CANVAS, TOKEN_UI_PRE, TOKEN_UI_CODE,
+                  TOKEN_UI_MAIN, TOKEN_UI_ASIDE,
+                  TOKEN_UI_H1, TOKEN_UI_H2, TOKEN_UI_H3, TOKEN_UI_P)) {
+            return uiComponentDecl(p);
+        }
+    } else if (check(p, TOKEN_UI_APP) || check(p, TOKEN_UI_WINDOW)) {
+        parserError(p, "UI components require 'use std.ui' to be imported.");
     }
 
   return exprStmt(p);
@@ -1652,8 +1688,11 @@ static Expr *cloneSimpleExpr(Expr *expr) {
       return createVariableExpr(expr->as.variable.name, expr->line, expr->column);
     case EXPR_THIS:
       return createThisExpr(expr->line, expr->column);
-    case EXPR_LITERAL:
-      return createLiteralExpr(expr->as.literal.value, expr->line, expr->column);
+    case EXPR_LITERAL: {
+      Expr *lit = createLiteralExpr(expr->as.literal.value, expr->line, expr->column);
+      lit->as.literal.isFloatLiteral = expr->as.literal.isFloatLiteral;
+      return lit;
+    }
     case EXPR_GET: {
       Expr *obj = cloneSimpleExpr(expr->as.get.object);
       if (!obj) return NULL;

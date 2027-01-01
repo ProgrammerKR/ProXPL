@@ -210,6 +210,7 @@ Expr *createUnaryExpr(const char *op, Expr *right, int line, int column) {
 Expr *createLiteralExpr(Value value, int line, int column) {
   Expr *expr = allocExpr(EXPR_LITERAL, line, column);
   expr->as.literal.value = value;
+  expr->as.literal.isFloatLiteral = false;
   return expr;
 }
 

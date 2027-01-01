@@ -243,7 +243,6 @@ list(APPEND LIB_SOURCES ${LIB_SOURCES_CPP})
 # Explicitly exclude files that contain a 'main()' function or are specific VM implementations
 list(REMOVE_ITEM LIB_SOURCES 
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/vm/vm_v2.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/protos/vm_register.c"
 )
 

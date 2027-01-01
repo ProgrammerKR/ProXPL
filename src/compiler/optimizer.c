@@ -45,9 +45,14 @@ static Expr* foldBinary(Expr* expr) {
             }
 
             if (folded) {
+                // Read operand flags before the nodes are freed:
+                // a folded result of float-spelled operands stays
+                // FLOAT even when its value is whole.
+                bool floatLit = l->as.literal.isFloatLiteral || r->as.literal.isFloatLiteral;
                 free(expr->as.binary.operator);
                 expr->type = EXPR_LITERAL;
                 expr->as.literal.value = res;
+                expr->as.literal.isFloatLiteral = floatLit;
                 freeExpr(l);
                 freeExpr(r);
                 return expr;
@@ -71,6 +76,7 @@ static Expr* foldUnary(Expr* expr) {
             expr->as.unary.operator = NULL;
             expr->type = EXPR_LITERAL;
             expr->as.literal.value = NUMBER_VAL(-AS_NUMBER(rv));
+            expr->as.literal.isFloatLiteral = r->as.literal.isFloatLiteral;
             freeExpr(r);
             return expr;
         } else if (strcmp(op, "!") == 0) {
@@ -80,6 +86,7 @@ static Expr* foldUnary(Expr* expr) {
             expr->as.unary.operator = NULL;
             expr->type = EXPR_LITERAL;
             expr->as.literal.value = BOOL_VAL(res);
+            expr->as.literal.isFloatLiteral = false;
             freeExpr(r);
             return expr;
         }

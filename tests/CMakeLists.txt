@@ -27,6 +27,7 @@ add_prox_c_test(test_opcode_values vm/test_opcode_values.c)
 add_prox_c_test(verifier_test vm/verifier_test.c)
 add_prox_c_test(vm_stack_test vm/vm_stack_test.c)
 add_prox_c_test(gc_instance_test vm/gc_instance_test.c)
+add_prox_c_test(print_value_test vm/print_value_test.c)
 add_prox_c_test(type_checker_test vm/type_checker_test.c)
 add_prox_c_test(ir_scope_test vm/ir_scope_test.c)
 

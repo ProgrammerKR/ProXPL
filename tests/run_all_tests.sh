@@ -249,6 +249,49 @@ run_suite() {
     done
 }
 
+
+# --- REPL session test (tests/repl/) ---
+# Feeds a fixed session (multi-line submissions, bare-expression
+# echo, auto-semicolon) to the REPL and diffs the transcript,
+# prompts included, against the frozen expectation.
+run_repl_test() {
+    local input_file="${ROOT_DIR}/tests/repl/input.txt"
+    local expected_file="${ROOT_DIR}/tests/repl/expected.txt"
+    if [[ ! -f "${input_file}" || ! -f "${expected_file}" ]]; then
+        return 0
+    fi
+
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+
+    if [[ -z "${PROXPL_BIN}" ]]; then
+        echo -e "  [${YELLOW}SKIP${NC}] repl/session (no binary)"
+        SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
+        return 0
+    fi
+
+    local out_file
+    out_file="$(mktemp)"
+    local rc=0
+    timeout 15 "${PROXPL_BIN}" < "${input_file}" > "${out_file}" 2>&1 || rc=$?
+
+    if [[ ${rc} -eq 0 ]] && diff -q "${expected_file}" "${out_file}" >/dev/null 2>&1; then
+        echo -e "  [${GREEN}PASS${NC}] repl/session"
+        PASSED_TESTS=$((PASSED_TESTS + 1))
+    else
+        echo -e "  [${RED}FAIL${NC}] repl/session (exit code: ${rc} or transcript mismatch)"
+        FAILED_TESTS=$((FAILED_TESTS + 1))
+        FAILED_LIST+=("repl/session")
+        echo -e "${RED}--- Transcript Diff (expected vs actual) ---${NC}"
+        diff "${expected_file}" "${out_file}" 2>&1 | head -n 20 | sed 's/^/    /'
+        echo -e "${RED}------------------------------------------${NC}"
+        if ${STOP_ON_FAILURE}; then
+            echo -e "\n${RED}Stopped on first failure (--quick mode)${NC}"
+            exit 1
+        fi
+    fi
+    rm -f "${out_file}"
+}
+
 # --- Banner ---
 echo -e "${BOLD}======================================================${NC}"
 echo -e "${BOLD}            ProXPL Automated Test Suite               ${NC}"
@@ -266,6 +309,7 @@ case "${CATEGORY}" in
         ;;
     integration)
         run_suite "${ROOT_DIR}/tests/integration" "Integration & Stdlib Tests"
+        run_repl_test
         ;;
     iop)
         run_suite "${ROOT_DIR}/tests/iop" "Intent / Context / ASR Tests"
@@ -287,6 +331,7 @@ case "${CATEGORY}" in
     all)
         run_suite "${ROOT_DIR}/tests/language" "1. Language Core Tests"
         run_suite "${ROOT_DIR}/tests/integration" "2. Integration & Stdlib Tests"
+        run_repl_test
         run_suite "${ROOT_DIR}/tests/iop" "3. Intent / Context / ASR Tests"
         run_suite "${ROOT_DIR}/tests/misc" "4. Miscellaneous Tests"
         run_suite "${ROOT_DIR}/tests/repro" "5. Regression Tests"

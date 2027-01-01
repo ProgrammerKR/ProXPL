@@ -208,3 +208,114 @@ void appendToList(ObjList* list, Value value) {
     }
     list->items[list->count++] = value;
 }
+
+// ------------------------------------------------------------------
+// Actor messaging (OP_ACTOR_SEND / OP_ACTOR_REQUEST)
+//
+// Actors are ordinary instances whose class carries synthesized
+// handler methods (see STMT_ACTOR_DECL codegen):
+//   receive$<Tag>        named handler, 0 params (receive Tag {..})
+//   receive$type:<Type>  typed handler, 1 param (receive(m: Type))
+//   receive$*            catch-all handler, 1 param (receive(m))
+//
+// Dispatch is synchronous: the handler runs inline in the current
+// call stack and its return value becomes the expression result
+// (OP_ACTOR_REQUEST) or is discarded by the enclosing OP_POP
+// (OP_ACTOR_SEND). There is no fiber/mailbox queue; `spawn` and
+// supervised async delivery from the design docs are not built.
+// ------------------------------------------------------------------
+
+// Runtime type name of a payload, used to match typed generic
+// handlers and to describe unhandled messages.
+static const char* actorPayloadTypeName(Value v) {
+  if (IS_NUMBER(v)) return "number";
+  if (IS_BOOL(v)) return "bool";
+  if (IS_OBJ(v)) {
+    switch (OBJ_TYPE(v)) {
+      case OBJ_STRING: return "string";
+      case OBJ_INSTANCE: return AS_INSTANCE(v)->klass->name->chars;
+      case OBJ_CLASS: return "class";
+      case OBJ_LIST: return "list";
+      case OBJ_DICTIONARY: return "dictionary";
+      case OBJ_CLOSURE:
+      case OBJ_BOUND_METHOD:
+      case OBJ_NATIVE:
+      case OBJ_FUNCTION: return "function";
+      case OBJ_TENSOR: return "number";
+      default: return "object";
+    }
+  }
+  return "null";
+}
+
+static bool actorFindMethod(ObjClass* klass, ObjString* name, Value* out) {
+  return tableGet(&klass->methods, name, out) && IS_CLOSURE(*out);
+}
+
+bool actorDispatch(VM* pVM, bool isRequest) {
+  // Stack on entry: [receiver, message] (message on top). Both
+  // stay rooted there during method-name allocations below.
+  Value message = peek(pVM, 0);
+  Value receiver = peek(pVM, 1);
+
+  if (!IS_INSTANCE(receiver)) {
+    runtimeError(pVM, "Actor %s target must be an actor instance.",
+                 isRequest ? "request" : "send");
+    return false;
+  }
+
+  ObjInstance* instance = AS_INSTANCE(receiver);
+  ObjClass* klass = instance->klass;
+
+  const char* tag = IS_STRING(message) ? AS_STRING(message)->chars
+                                       : actorPayloadTypeName(message);
+
+  // 1) Named handler for this tag: receive$<tag> (0 params).
+  {
+    char nameBuf[512];
+    snprintf(nameBuf, sizeof(nameBuf), "receive$%s", tag);
+    ObjString* nameStr = copyString(nameBuf, (int)strlen(nameBuf));
+    Value method;
+    if (actorFindMethod(klass, nameStr, &method)) {
+      pop(pVM); // drop message; receiver becomes the call slot
+      return call(AS_CLOSURE(method), 0, pVM);
+    }
+  }
+
+  // 2) Typed generic handler for non-string payloads:
+  //    receive$type:<typename> (1 param).
+  if (!IS_STRING(message)) {
+    char nameBuf[512];
+    snprintf(nameBuf, sizeof(nameBuf), "receive$type:%s", tag);
+    ObjString* nameStr = copyString(nameBuf, (int)strlen(nameBuf));
+    Value method;
+    if (actorFindMethod(klass, nameStr, &method)) {
+      ObjClosure* handler = AS_CLOSURE(method);
+      if (handler->function->arity == 1) {
+        return call(handler, 1, pVM); // stack already [receiver, payload]
+      }
+      pop(pVM);
+      return call(handler, 0, pVM);
+    }
+  }
+
+  // 3) Catch-all generic handler: receive$* (1 param). Named
+  //    (string-tag) messages deliver the tag string as payload.
+  {
+    ObjString* nameStr = copyString("receive$*", (int)strlen("receive$*"));
+    Value method;
+    if (actorFindMethod(klass, nameStr, &method)) {
+      ObjClosure* handler = AS_CLOSURE(method);
+      if (handler->function->arity == 1) {
+        return call(handler, 1, pVM); // stack already [receiver, payload]
+      }
+      pop(pVM);
+      return call(handler, 0, pVM);
+    }
+  }
+
+  runtimeError(pVM, "Actor '%s' has no handler for %s '%s'.",
+               klass->name->chars,
+               isRequest ? "request" : "message", tag);
+  return false;
+}
