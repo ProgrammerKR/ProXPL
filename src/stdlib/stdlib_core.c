@@ -101,6 +101,19 @@ static void registerModule(VM* pVM, const char* name, ObjModule* module) {
 
 static Value native_push(int argCount, Value* args) {
     if (argCount < 2) return NIL_VAL;
+    if (IS_TENSOR(args[0])) {
+        // 1-D numeric tensors are ProXPL's numeric arrays (e.g.
+        // [1,2] is a tensor). Appending must work here or numeric
+        // queues silently lose elements.
+        ObjTensor* tensor = AS_TENSOR(args[0]);
+        if (tensor->dimCount != 1 || !IS_NUMBER(args[1])) return NIL_VAL;
+        tensor->data = GROW_ARRAY(&vm, double, tensor->data,
+                                  tensor->size, tensor->size + 1);
+        tensor->data[tensor->size] = AS_NUMBER(args[1]);
+        tensor->size++;
+        tensor->dims[0]++;
+        return args[1];
+    }
     if (!IS_LIST(args[0])) return NIL_VAL;
     ObjList* list = AS_LIST(args[0]);
     Value item = args[1];
@@ -115,6 +128,14 @@ static Value native_push(int argCount, Value* args) {
 
 static Value native_pop(int argCount, Value* args) {
     if (argCount < 1) return NIL_VAL;
+    if (IS_TENSOR(args[0])) {
+        ObjTensor* tensor = AS_TENSOR(args[0]);
+        if (tensor->dimCount != 1 || tensor->size == 0) return NIL_VAL;
+        // Buffer stays allocated (push reallocs exactly); only
+        // size/dims shrink, which is what len()/indexing observe.
+        tensor->dims[0]--;
+        return NUMBER_VAL(tensor->data[--tensor->size]);
+    }
     if (!IS_LIST(args[0])) return NIL_VAL;
     ObjList* list = AS_LIST(args[0]);
     if (list->count == 0) return NIL_VAL;

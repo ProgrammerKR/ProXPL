@@ -1,0 +1,39 @@
+// Regression tests for push/pop on 1-D numeric tensors.
+//
+// Numeric literals like [1,2] are tensors, not lists. push used
+// to silently no-op on tensors (native_push returned NIL for
+// non-lists), so numeric queues lost elements without any error.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+let a = [1, 2];
+push(a, 3);
+push(a, 4);
+assertEq(len(a), 4, "push appends to numeric tensor");
+assertEq(a[2] + a[3], 7, "pushed tensor elements are indexable");
+assertEq(pop(a), 4, "pop returns last tensor element");
+assertEq(len(a), 3, "pop shrinks tensor");
+assertEq(pop(a), 3, "pop is LIFO");
+assertEq(len(a), 2, "tensor back to original length");
+
+// Empty tensor via range-like construction still works.
+let b = [];
+push(b, 10);
+assertEq(len(b), 1, "push onto empty list-shaped tensor");
+assertEq(b[0], 10, "element readable after push");
+
+// String lists unaffected (push/pop keep working on ObjList).
+let s = [];
+push(s, "x");
+push(s, "y");
+assertEq(len(s), 2, "push still works on string lists");
+assertEq(pop(s), "y", "pop still works on string lists");
+
+print("ALL TENSOR PUSH/POP TESTS PASSED");
