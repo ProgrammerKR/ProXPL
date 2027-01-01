@@ -8,6 +8,7 @@ All notable changes to the ProXPL programming language will be documented in thi
 - **Enums & Match**: `enum` declarations desugar to static class constants (auto-numbering with explicit numeric overrides); `match` statements desugar to `switch` with equality patterns and `_` wildcard. Binder patterns and match-as-expression are documented limitations.
 - **Channels**: `Channel(capacity)` buffered queues with `!` send / `?` receive, `chan_close`/`chan_len`, and `len()` support. Full/empty synchronous operations fail loudly and catchably instead of blocking.
 - **Dictionary Dot Access**: `d.key` reads `d["key"]` and `d.key = v` writes it (missing keys read as `null`, matching subscript semantics).
+- **StringBuilder** (`use std.lib.str;`): amortized string building over a growable native buffer — the replacement for quadratic `s = s + chunk` loops (measured: 20k appends ~270 ms → ~7 ms).
 - **Class Field Initializers**: `let y = expr;` in a class body now runs in `init` (synthesized when none is declared, otherwise prepended). Fields without initializers keep the previous unset semantics.
 - **CLI**: `prox --help` prints real compiler usage; `prox inspect --ir`/`--optimized-ir` dump real SSA IR (with constant folding and dead-code elimination); honest `--ast`/`--llvm` messages. `prox --check` validates without executing (0/65/74), including `prox run --check <file>`.
 - **Printing & REPL**: Collections print recursively (`[1, "a", [2]]`); the REPL handles multi-line input with `...` continuations, auto-semicolons, and echoes bare expression results.
@@ -15,6 +16,9 @@ All notable changes to the ProXPL programming language will be documented in thi
 ### Fixed
 - **Parser Robustness**: Fuzz-found crashes on malformed input (`=`, `[` alone) and hangs on `enum""` fixed; `primary()` can no longer return NULL. New `tests/language/test_parser_robustness.prox` locks this in via subprocess fixtures.
 - **Optimizer UB**: Folded literals now propagate the `isFloatLiteral` spelling flag (was uninitialized memory read by the type checker under UBSan).
+- **Foreign-Handle Finalizers**: `ObjForeign` conflated the callable slot with the destructor slot and forced `finalizer` to NULL, so net socket handles and buffer payloads were never released; the constructor now takes independent function/finalizer parameters (FFI keeps a NULL finalizer).
+- **`switch` Parser Hang**: malformed switch bodies (e.g. `switch case=>""`) looped forever; case/default body loops now carry progress guards. Found by fuzzing; regression fixture added.
+- **PRM Test Exit Code**: `prox prm test` now exits 1 when any test fails (was always 0).
 - Tests: 4 new language suites (actors+spawn, enums/match, channels, class field initializers, parser robustness) plus check-flag, print-value, and REPL transcript tests.
 
 ## [1.7.0] - 2027-01-01
