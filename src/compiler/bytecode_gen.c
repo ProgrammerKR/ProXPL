@@ -272,6 +272,39 @@ static void emitInt(BytecodeGen* gen, int value, int line) {
     emitByte(gen, (uint8_t)((value >> 24) & 0xff), line);
 }
 
+// True when a list literal nests uniformly (every sublist at a
+// given depth has the same element count and depth), i.e. it can
+// be a tensor. Ragged literals such as [[1, 2], [3]] are ordinary
+// lists and must not be promoted to tensors (which errored).
+static bool tensorShapeInfo(Expr* expr, int* leaves, int* depth) {
+    if (expr->type != EXPR_LIST) {
+        *leaves = 1;
+        *depth = 0;
+        return true;
+    }
+    ExprList* els = expr->as.list.elements;
+    int n = els ? els->count : 0;
+    if (n == 0) {
+        *leaves = 0;
+        *depth = 1;
+        return true;
+    }
+    int childLeaves = 0, childDepth = 0;
+    for (int i = 0; i < n; i++) {
+        int l, d;
+        if (!tensorShapeInfo(els->items[i], &l, &d)) return false;
+        if (i == 0) {
+            childLeaves = l;
+            childDepth = d;
+        } else if (l != childLeaves || d != childDepth) {
+            return false;
+        }
+    }
+    *leaves = childLeaves * n;
+    *depth = childDepth + 1;
+    return true;
+}
+
 static int emitTensorElementsCounted(BytecodeGen* gen, Expr* expr) {
     if (expr->type == EXPR_LIST) {
         int total = 0;
@@ -578,8 +611,14 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
              }
 
              if (isTensor) {
-                 emitTensorConstruction(gen, expr);
-                 break;
+                 int tensorLeaves = 0, tensorDepth = 0;
+                 if (tensorShapeInfo(expr, &tensorLeaves, &tensorDepth)) {
+                     emitTensorConstruction(gen, expr);
+                     break;
+                 }
+                 // Ragged nested literal (e.g. [[1, 2], [3]]):
+                 // an ordinary list, not a tensor. Fall through
+                 // to regular list emission below.
              }
              
              // Emit code to build the list
