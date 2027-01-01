@@ -93,8 +93,13 @@ static TypeInfo duplicateType(TypeInfo type) {
             *copy.returnType = duplicateType(*type.returnType);
         }
     }
-    if (type.paramTypes && type.paramCount > 0) {
-        copy.paramTypes = (TypeInfo*)malloc(sizeof(TypeInfo) * type.paramCount);
+    if (type.paramTypes) {
+        // Preserve even an empty recorded signature (paramCount == 0):
+        // EXPR_CALL uses paramTypes != NULL as 'arity is recorded',
+        // so dropping the array would silently disable exact-arity
+        // checking for zero-parameter functions and builtins.
+        size_t slots = type.paramCount > 0 ? (size_t)type.paramCount : 1;
+        copy.paramTypes = (TypeInfo*)calloc(slots, sizeof(TypeInfo));
         if (copy.paramTypes) {
             for (int i = 0; i < type.paramCount; i++) {
                 copy.paramTypes[i] = duplicateType(type.paramTypes[i]);
@@ -713,9 +718,12 @@ static void checkStmt(TypeChecker* checker, Stmt* stmt) {
              // not retained in the AST, so entries are TYPE_UNKNOWN
              // (permissive); the arity is exact and is what structural
              // equality and call checking enforce today.
-             if (stmt->as.func_decl.params && stmt->as.func_decl.params->count > 0) {
-                 int paramCount = stmt->as.func_decl.params->count;
-                 funcType.paramTypes = (TypeInfo*)calloc((size_t)paramCount, sizeof(TypeInfo));
+             {
+                 // Always record the array (even for zero params) so
+                 // EXPR_CALL can enforce exact arity for every
+                 // function, not just ones taking >= 1 argument.
+                 int paramCount = stmt->as.func_decl.params ? stmt->as.func_decl.params->count : 0;
+                 funcType.paramTypes = (TypeInfo*)calloc((size_t)(paramCount > 0 ? paramCount : 1), sizeof(TypeInfo));
                  if (funcType.paramTypes) {
                      funcType.paramCount = paramCount;
                      for (int i = 0; i < paramCount; i++) {
@@ -1169,6 +1177,8 @@ void initTypeChecker(TypeChecker *checker) {
     TypeInfo clockType = createType(TYPE_FUNCTION);
     clockType.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
     if (clockType.returnType) *clockType.returnType = createType(TYPE_FLOAT);
+    clockType.paramTypes = (TypeInfo*)calloc(1, sizeof(TypeInfo));
+    clockType.paramCount = 0;
     defineSymbol(checker, "clock", clockType);
     freeTypeInfoMembers(clockType);
 
@@ -1176,6 +1186,9 @@ void initTypeChecker(TypeChecker *checker) {
     TypeInfo lenType = createType(TYPE_FUNCTION);
     lenType.returnType = (TypeInfo*)malloc(sizeof(TypeInfo));
     if (lenType.returnType) *lenType.returnType = createType(TYPE_FLOAT);
+    lenType.paramTypes = (TypeInfo*)calloc(1, sizeof(TypeInfo));
+    if (lenType.paramTypes) lenType.paramTypes[0] = createType(TYPE_UNKNOWN);
+    lenType.paramCount = 1;
     defineSymbol(checker, "len", lenType);
     freeTypeInfoMembers(lenType);
 }
