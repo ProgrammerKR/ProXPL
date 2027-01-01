@@ -16,9 +16,15 @@ typedef struct {
     IRFunction* currentFunc;
     IRBasicBlock* currentBlock;
     
-    // Simple symbol table: Name -> SSA Index or Memory Location
-    // In a full implementation, we'd use a scope-aware table.
-    // For now, mapping names to SSA values (or stack allocas).
+    // Scope-stack symbol table: Name -> SSA Index or Memory Location.
+    // Entries are pushed on declaration and popped on scope exit
+    // (blocks, branches, loops, function bodies). Lookup scans from
+    // the innermost entry outward to symbolBase (the enclosing
+    // function's floor), so inner declarations shadow outer ones and
+    // same-named variables in sibling scopes or different functions
+    // never interfere. Source-level variables live only in this
+    // table; temporaries are SSA registers from newReg() and are
+    // managed entirely separately.
     struct {
        char* name;
        int ssaVal;
@@ -353,9 +359,14 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
             addOperand(ji, opElse);
             emit(gen, ji);
 
-            // 'then' branch
+            // 'then' branch (its own scope: declarations must not
+            // leak into the else branch or the merge block)
             gen->currentBlock = thenBlock;
-            visitStmt(gen, stmt->as.if_stmt.then_branch);
+            {
+                int savedSymbolCount = gen->symbolCount;
+                visitStmt(gen, stmt->as.if_stmt.then_branch);
+                popSymbolsTo(gen, savedSymbolCount);
+            }
             if (!isBlockTerminated(gen->currentBlock)) {
                 IRInstruction* jm = createIRInstruction(IR_OP_JUMP, -1);
                 IROperand opM;
@@ -364,10 +375,14 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
                 emit(gen, jm);
             }
 
-            // 'else' branch
+            // 'else' branch (own scope, as above)
             if (elseBlock) {
                 gen->currentBlock = elseBlock;
-                visitStmt(gen, stmt->as.if_stmt.else_branch);
+                {
+                    int savedSymbolCount = gen->symbolCount;
+                    visitStmt(gen, stmt->as.if_stmt.else_branch);
+                    popSymbolsTo(gen, savedSymbolCount);
+                }
                 if (!isBlockTerminated(gen->currentBlock)) {
                     IRInstruction* jm = createIRInstruction(IR_OP_JUMP, -1);
                     IROperand opM;
@@ -406,9 +421,13 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
             addOperand(ji, opElse);
             emit(gen, ji);
 
-            // Loop body
+            // Loop body (own scope)
             gen->currentBlock = loopBlock;
-            visitStmt(gen, stmt->as.while_stmt.body);
+            {
+                int savedSymbolCount = gen->symbolCount;
+                visitStmt(gen, stmt->as.while_stmt.body);
+                popSymbolsTo(gen, savedSymbolCount);
+            }
             if (!isBlockTerminated(gen->currentBlock)) {
                 IRInstruction* jl = createIRInstruction(IR_OP_JUMP, -1);
                 IROperand opBack;
@@ -418,6 +437,68 @@ static void visitStmt(IRGen* gen, Stmt* stmt) {
             }
 
             gen->currentBlock = afterBlock;
+            break;
+        }
+
+        case STMT_FOR: {
+            // The initializer, condition, increment and body share one
+            // scope (the loop variable must not leak past the loop).
+            int savedSymbolCount = gen->symbolCount;
+            if (stmt->as.for_stmt.initializer) {
+                visitStmt(gen, stmt->as.for_stmt.initializer);
+            }
+
+            IRBasicBlock* condBlock = createIRBasicBlock(gen->currentFunc);
+            IRBasicBlock* loopBlock = createIRBasicBlock(gen->currentFunc);
+            IRBasicBlock* afterBlock = createIRBasicBlock(gen->currentFunc);
+
+            IRInstruction* jc = createIRInstruction(IR_OP_JUMP, -1);
+            IROperand opC;
+            opC.type = OPERAND_BLOCK; opC.as.block = condBlock;
+            addOperand(jc, opC);
+            emit(gen, jc);
+
+            gen->currentBlock = condBlock;
+            int condReg = -1;
+            if (stmt->as.for_stmt.condition) {
+                condReg = visitExpr(gen, stmt->as.for_stmt.condition);
+            } else {
+                condReg = newReg(gen);
+                IRInstruction* trueInstr = createIRInstruction(IR_OP_CONST, condReg);
+                IROperand opTrue;
+                opTrue.type = OPERAND_CONST; opTrue.as.constant = BOOL_VAL(true);
+                addOperand(trueInstr, opTrue);
+                emit(gen, trueInstr);
+            }
+            if (condReg != -1) {
+                IRInstruction* ji = createIRInstruction(IR_OP_JUMP_IF, -1);
+                IROperand opCond, opLoop, opElse;
+                opCond.type = OPERAND_VAL; opCond.as.ssaVal = condReg;
+                opLoop.type = OPERAND_BLOCK; opLoop.as.block = loopBlock;
+                opElse.type = OPERAND_BLOCK; opElse.as.block = afterBlock;
+                addOperand(ji, opCond);
+                addOperand(ji, opLoop);
+                addOperand(ji, opElse);
+                emit(gen, ji);
+            }
+
+            gen->currentBlock = loopBlock;
+            if (stmt->as.for_stmt.body) {
+                visitStmt(gen, stmt->as.for_stmt.body);
+            }
+            if (stmt->as.for_stmt.increment) {
+                visitExpr(gen, stmt->as.for_stmt.increment);
+            }
+            if (!isBlockTerminated(gen->currentBlock)) {
+                IRInstruction* jl = createIRInstruction(IR_OP_JUMP, -1);
+                IROperand opBack;
+                opBack.type = OPERAND_BLOCK; opBack.as.block = condBlock;
+                addOperand(jl, opBack);
+                emit(gen, jl);
+            }
+
+            gen->currentBlock = afterBlock;
+            popSymbolsTo(gen, savedSymbolCount);
             break;
         }
 
