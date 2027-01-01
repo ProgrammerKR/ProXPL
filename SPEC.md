@@ -154,7 +154,9 @@ Expressions evaluate to a value. Precedence follows standard C/Java rules.
 ```ebnf
 expression ::= assignment
 assignment ::= IDENTIFIER "=" assignment
-             | logicOr
+             | ternary
+ternary    ::= coalesce ( "?" expression ":" ternary )?
+coalesce   ::= logicOr ( "??" logicOr )*
 logicOr    ::= logicAnd ( "||" logicAnd )*
 logicAnd   ::= equality ( "&&" equality )*
 equality   ::= comparison ( ( "!=" | "==" ) comparison )*
@@ -162,11 +164,23 @@ comparison ::= term ( ( ">" | ">=" | "<" | "<=" ) term )*
 term       ::= factor ( ( "-" | "+" ) factor )*
 factor     ::= unary ( ( "/" | "*" | "%" ) unary )*
 unary      ::= ( "!" | "-" ) unary | call
-call       ::= primary ( "(" arguments? ")" | "." IDENTIFIER )*
+call       ::= primary ( "(" arguments? ")" | "." IDENTIFIER
+             | "?." IDENTIFIER ( "(" arguments? ")" )?
+             | "?." "[" expression "]" | "[" expression "]" )*
 primary    ::= NUMBER | STRING | "true" | "false" | "null"
              | "(" expression ")" | IDENTIFIER
              | "[" elements? "]" | "{" members? "}"
+             | "[" expression "for" IDENTIFIER "in" expression ("if" expression)? "]"
+             | TEMPLATE_STRING
 ```
+
+**List comprehensions.** `[value for var in iterable]` builds a list by iterating `iterable` (a list, a tensor, or a string — strings iterate by character) and collecting `value` for each binding of `var`; an optional trailing `if cond` keeps only matching elements. The loop variable is scoped to the comprehension (it neither leaks nor clobbers an outer variable of the same name), comprehensions nest, and they may appear in any expression position: `[x * x for x in [1, 2, 3] if x > 1]` is `[4, 9]`. The iterable is evaluated once.
+
+**Safe navigation and coalescing.** `recv?.name`, `recv?.[index]`, and `recv?.method(args)` evaluate to `null` when `recv` is `null`, without evaluating the access or the arguments; chained `?.` propagates `null` (so `a?.b?.c` is safe throughout). On a non-null receiver they behave exactly like `.`/`[]`/calls — a missing property on a non-null receiver is still an error. `a ?? b` evaluates to `a` when `a` is not `null` (which means `0`, `""`, and `false` pass through untouched), and to `b` otherwise; `b` is evaluated only when needed. `??` binds looser than `||` and tighter than the ternary conditional.
+
+**String indexing.** `s[i]` yields the one-character string at position `i`, bounds- and type-checked with catchable errors. Strings are immutable: indexed assignment is not permitted.
+
+**Template literals.** Backtick strings interpolate `${expression}` parts; each part is converted with the same formatting as `to_string`, and the result is always a string (even for a lone interpolation). `\${` escapes a literal `${`.
 
 ---
 

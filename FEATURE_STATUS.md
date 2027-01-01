@@ -47,8 +47,9 @@ This document provides a transparent and authoritative audit of all language fea
 | **OOP** | `class`, `extends`, `this`, `super`, methods, fields, constructors | `✅ Production` | v1.0.0 | Single inheritance, dynamic method dispatch |
 | **Interfaces & Traits** | `interface`, `trait` declarations | `🟡 Beta` | v1.0.0 | Syntax parsed and type checked; runtime enforcement in beta |
 | **Error Handling** | `try` / `catch` / `throw` | `✅ Production` | v0.9.0 | Structured exception handling in VM |
-| **Collections** | Native Lists `[1, 2]`, Dictionaries `{"k": v}` | `✅ Production` | v0.5.0 | Dynamic resizing, index access `[]`, iteration |
-| **String Templates** | Backtick template literals (`` `Hello, ${name}!` ``) | `✅ Production` | v1.6.3 | Expression interpolation |
+| **Collections** | Native Lists `[1, 2]`, Dictionaries `{"k": v}` | `✅ Production` | v0.5.0 | Dynamic resizing, index access `[]`, iteration, list comprehensions `[x for x in xs if c]` |
+| **String Templates** | Backtick template literals (`` `Hello, ${name}!` ``) | `✅ Production` | v1.6.3 | Expression interpolation; always yields a string |
+| **Safe Navigation** | `?.` property/index/call access, `??` null coalescing | `✅ Production` | v1.7.0 | Null-receiver short-circuit only (arguments not evaluated); missing properties on non-null receivers still error |
 | **Operator Overloading** | Overloadable `+ - * / % @ == != < > <= >= [] []= ()` | `✅ Production` | v1.6.3 | Class-level operator methods |
 | **Type System** | Static type checking, type inference, symbol table | `✅ Production` | v0.8.0 | Multi-pass compile-time type validation |
 | **FFI** | Native C interop via `extern "lib" "func" func name(args)` | `✅ Production` | v0.9.0 | Windows `.dll` & Linux/macOS `.so` loading |
@@ -96,7 +97,7 @@ This document provides a transparent and authoritative audit of all language fea
 
 ## 🗺️ Roadmap Target Alignments
 
-- **v1.7.0** (Current - Verified Core): Bytecode verifier, wired static type checking with spelling-aware numeric literals, per-VM garbage collection (issue #39), FFI full-width returns, IR scope fixes, synchronous actors/channels/`spawn`, `enum`/`match`, class field initializers, `--check` CLI, REPL rework, real `prox inspect --ir`, and a real PRM core with lockfiles, and CMake builds without LLVM.
+- **v1.7.0** (Current - Verified Core): Bytecode verifier, wired static type checking with spelling-aware numeric literals, per-VM garbage collection (issue #39), FFI full-width returns, IR scope fixes, synchronous actors/channels/`spawn`, `enum`/`match`, list comprehensions, safe navigation (`?.`/`??`), class field initializers, `--check` CLI, REPL rework, real `prox inspect --ir`, and a real PRM core with lockfiles, and CMake builds without LLVM.
 - **v1.6.5** (Previous - Hardened Core): Repository-wide compiler/VM/GC/stdlib hardening, unified version reporting, documentation refresh, and 54/54 CTest suite passing.
 - **v1.7.0** (Q4 2026): LSP v2 (full semantic tokens & diagnostics), PRM Central Registry MVP, Macro system.
 - **v1.9.0** (2027): Chrono-native GC runtime, Distributed node networking, LLVM AOT production release.

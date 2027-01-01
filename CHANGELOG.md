@@ -20,6 +20,10 @@ All notable changes to the ProXPL programming language will be documented in thi
 - **CLI**: `prox --help` prints real compiler usage; `prox inspect --ir`/`--optimized-ir` dump real SSA IR (with constant folding and dead-code elimination); honest `--ast`/`--llvm` messages. `prox --check` validates without executing (0/65/74), including `prox run --check <file>`.
 - **Printing & REPL**: Collections print recursively (`[1, "a", [2]]`); the REPL handles multi-line input with `...` continuations, auto-semicolons, and echoes bare expression results.
 - **PRM**: `prox prm <cmd>` dispatch with real `test`/`clean`/`watch`/`install`/`remove`/`list`/`update`/`outdated`/`audit`/`config`/`cache`/`link`/`unlink`/`exec`/`why`, plus a lockfile created on install and refreshed on update.
+- **List Comprehensions**: `[value for var in iterable if cond]` over lists, tensors, and strings (by character), usable in any expression position with a comprehension-scoped loop variable (parser desugaring to an immediately-invoked lambda). New `tests/language/test_comprehensions.prox`.
+- **Safe Navigation & Coalescing**: `?.` property/index/method access that yields `null` on a null receiver without evaluating the access or its arguments, and `??` null coalescing that falls back only on `null` (`0`/`""`/`false` pass through). Two new opcodes (`OP_JUMP_IF_NIL`/`OP_JUMP_IF_NOT_NIL`) carry verifier stack effects. New `tests/language/test_safe_navigation.prox`.
+- **String Indexing**: `s[i]` returns the one-character string at position `i` with bounds/type checks and catchable errors.
+- **Collections Helpers**: `Collections.sum` (native delegation, now tensor-aware), `min`, `max`, `zip`, and `enumerate` in `std.lib.collections`. New `tests/integration/test_collections_helpers.prox`.
 
 ### Fixed
 - **VM Stack Safety**: Recoverable push/pop overflow/underflow errors and bounds-checked peek replace aborts (`tests/vm/vm_stack_test.c`, 14 checks).
@@ -32,10 +36,13 @@ All notable changes to the ProXPL programming language will be documented in thi
 - **Foreign-Handle Finalizers**: `ObjForeign` conflated the callable slot with the destructor slot and forced `finalizer` to NULL, so net socket handles and buffer payloads were never released; the constructor now takes independent function/finalizer parameters (FFI keeps a NULL finalizer).
 - **`switch` Parser Hang**: malformed switch bodies (e.g. `switch case=>""`) looped forever; case/default body loops now carry progress guards. Found by fuzzing; regression fixture added.
 - **PRM Test Exit Code**: `prox prm test` now exits 1 when any test fails (was always 0).
+- **Ragged Nested Literals**: `[[1, 2], [3]]` was promoted to a tensor by shape guessing and rejected as ragged; such literals are now ordinary lists (uniform nested literals remain tensors).
+- **Template Literals**: a template made of one interpolation (`${1 + 2}`) returned the raw value instead of a string, and interpolating a tensor took the tensor-arithmetic path; parts are now stringified via `to_string` and the result is always a string.
+- **Typed Actor Handlers**: `receive(msg: string)` was unreachable because typed dispatch skipped string payloads as tags; string-typed handlers now fire when no named handler matches (named handlers still win). New `tests/concurrency_test.prox` covers actor/channel pipelines end to end.
 
 ### Changed
 - Project version bumped to `1.7.0` ("Verified Core") across `include/prox/version.h`, `include/common.h`, `setup.iss`, `extension/`, `extension/server/`, and `src/cli/`. CMake derives its project version from `version.h`.
-- Test totals: script suite 71 passed / 0 failed / 1 skipped (72 total); CTest 78/78 green, including the verifier, type-checker, VM-stack, IR-scope, GC-instance, print-value, and REPL transcript tests.
+- Test totals: script suite 75 passed / 0 failed / 1 skipped (76 total); CTest 82/82 green, including the verifier, type-checker, VM-stack, IR-scope, GC-instance, comprehension, safe-navigation, template-string, collections-helper, print-value, and REPL transcript tests.
 
 ## [1.6.5] - 2026-12-11
 ### Added

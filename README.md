@@ -622,6 +622,7 @@ See [BENCHMARKS.md](BENCHMARKS.md) for detailed performance comparisons.
   - **Wired Static Typing**: `checkTypes` now runs in the CLI, `interpretAST`, and module imports; numeric literals are typed INT/FLOAT by spelling; return annotations are enforced. ✅
   - **Per-VM Garbage Collection**: Collector state, byte accounting, and root marking are strictly per-VM instance (issue #39), with a two-instance regression test. ✅
   - **FFI & Native Interop**: Full-width pointer returns by default (`PROXPL_FFI_DOUBLE_RETURN=1` opt-in), shell-free `process.exec_file`/`exec_output`, collections `sort` and O(1) `Queue`, string escape processing, IR scope fixes, and CMake builds without LLVM. ✅
+  - **Comprehensions & Safe Navigation**: List comprehensions in any expression position, `?.`/`??` with nil-only short-circuiting, string character indexing, `Collections.sum/min/max/zip/enumerate`. ✅
 
 - **v1.6.5 (Previous - Hardened Core)**:
   - **Compiler, VM & GC Hardening**: Comprehensive bug-fix sweep across scanner, parser, type checker, IR/bytecode/LLVM/Wasm backends, NaN-boxed VM execution, and tri-color GC. ✅
@@ -637,6 +638,7 @@ See [BENCHMARKS.md](BENCHMARKS.md) for detailed performance comparisons.
 ## 📝 Recent Changes (v1.7.0)
 
 - **Actors, Channels, Enums, Match**: Synchronous `!`/`?` actor messaging with catchable unhandled-message errors, `spawn` syntax, capacity-bounded channels (`Channel(cap)` + `chan_close`), `enum` constants, and `match` desugared to `switch`.
+- **Comprehensions, Safe Navigation & Coalescing**: List comprehensions (`[x * x for x in xs if x > 1]`) over lists, tensors, and strings; `?.` safe navigation and `??` null coalescing with nil-only short-circuiting; string indexing (`s[i]`).
 - **Class Field Initializers**: `let y = 42;` in a class body now initializes the field at construction instead of being silently dropped.
 - **CLI & REPL**: `prox --help` shows real usage; `prox inspect --ir` dumps real SSA IR; `--check` validates without running; the REPL supports multi-line input, auto-semicolons, and echoes expression results; collections print recursively.
 - **PRM**: `prox prm <cmd>` with real test/clean/watch/install/remove/update/outdated/audit and lockfiles.
