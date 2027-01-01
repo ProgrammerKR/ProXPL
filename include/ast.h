@@ -51,14 +51,18 @@ typedef enum {
 
   EXPR_COMPTIME,
   EXPR_ACTOR_SEND,
-  EXPR_ACTOR_REQUEST
+  EXPR_ACTOR_REQUEST,
+  EXPR_SAFE_GET,
+  EXPR_SAFE_INDEX,
+  EXPR_SAFE_INVOKE,
+  EXPR_COALESCE
 } ExprType;
 
 typedef enum {
   STMT_EXPRESSION, STMT_VAR_DECL, STMT_FUNC_DECL, STMT_CLASS_DECL, STMT_INTERFACE_DECL,
   STMT_USE_DECL, STMT_IF, STMT_WHILE, STMT_FOR, STMT_RETURN,
   STMT_BLOCK, STMT_BREAK, STMT_CONTINUE, STMT_SWITCH,
-  STMT_TRY_CATCH, STMT_PRINT, STMT_EXTERN_DECL,
+  STMT_TRY_CATCH, STMT_THROW, STMT_PRINT, STMT_EXTERN_DECL,
   STMT_INTENT_DECL, STMT_RESOLVER_DECL,
 
   STMT_RESILIENT,
@@ -135,7 +139,13 @@ struct SwitchCaseList {
 // --- Expression Data Structures ---
 typedef struct { Expr *left; char *operator; Expr *right; } BinaryExpr;
 typedef struct { char *operator; Expr *right; } UnaryExpr;
-typedef struct { Value value; } LiteralExpr;
+typedef struct {
+  Value value;
+  // True when a numeric literal was written with a decimal point
+  // or exponent (0.0, 1e3): the type checker types it FLOAT even
+  // when its value is whole. Plain integer spellings stay INT.
+  bool isFloatLiteral;
+} LiteralExpr;
 typedef struct { Expr *expression; } GroupingExpr;
 typedef struct { char *name; } VariableExpr;
 typedef struct { char *name; Expr *value; } AssignExpr;
@@ -160,6 +170,10 @@ typedef struct { ExprList *parts; } TemplateLiteralExpr;
 typedef struct { StmtList *body; } ComptimeExpr;
 typedef struct { Expr *receiver; Expr *message; } ActorSendExpr;
 typedef struct { Expr *receiver; Expr *message; } ActorRequestExpr;
+typedef struct { Expr *object; char *name; } SafeGetExpr;
+typedef struct { Expr *target; Expr *index; } SafeIndexExpr;
+typedef struct { Expr *object; char *name; ExprList *arguments; } SafeInvokeExpr;
+typedef struct { Expr *left; Expr *right; } CoalesceExpr;
 
 struct Expr {
   ExprType type;
@@ -183,13 +197,17 @@ struct Expr {
     ComptimeExpr comptime_expr;
     ActorSendExpr actor_send;
     ActorRequestExpr actor_request;
+    SafeGetExpr safe_get;
+    SafeIndexExpr safe_index;
+    SafeInvokeExpr safe_invoke;
+    CoalesceExpr coalesce;
   } as;
 };
 
 // --- Statement Data Structures ---
 typedef struct { Expr *expression; } ExpressionStmt;
 typedef struct { char *name; Expr *initializer; TypeInfo type; bool is_const; bool isTemporal; int ttl; bool isStatic; } VarDeclStmt;
-typedef struct { char *name; StringList *params; StmtList *body; TypeInfo returnType; bool isAsync; AccessLevel access; bool isStatic; bool isAbstract; Expr *contextCondition; StringList *genericParams; StringList *genericBounds; } FuncDeclStmt;
+typedef struct { char *name; StringList *params; StmtList *body; TypeInfo returnType; bool isAsync; AccessLevel access; bool isStatic; bool isAbstract; Expr *contextCondition; StringList *genericParams; StringList *genericBounds; StringList *paramTypes; } FuncDeclStmt;
 typedef struct { char *name; Expr *superclass; StringList *interfaces; StmtList *methods; StringList *genericParams; StringList *genericBounds; } ClassDeclStmt;
 typedef struct { char *name; StmtList *methods; } InterfaceDeclStmt;
 typedef struct { StringList *modules; } UseDeclStmt;
@@ -202,12 +220,13 @@ typedef struct { int dummy; } BreakStmt;
 typedef struct { int dummy; } ContinueStmt;
 typedef struct { Expr *value; SwitchCaseList *cases; StmtList *default_case; } SwitchStmt;
 typedef struct { StmtList *try_block; char *catch_var; StmtList *catch_block; StmtList *finally_block; } TryCatchStmt;
+typedef struct { Expr *value; } ThrowStmt;
 typedef struct { Expr *expression; } PrintStmt;
 typedef struct { char *libraryPath; char *symbolName; char *name; StringList *params; } ExternDeclStmt;
-typedef struct { char *name; StringList *params; TypeInfo returnType; } IntentDeclStmt;
-typedef struct { char *name; char *targetIntent; StmtList *body; } ResolverDeclStmt;
+typedef struct { char *name; StringList *params; StringList *paramTypes; TypeInfo returnType; } IntentDeclStmt;
+typedef struct { char *name; char *targetIntent; StmtList *body; ExprList *patterns; } ResolverDeclStmt;
 
-typedef struct { StmtList *body; char *strategy; int retryCount; StmtList *recoveryBody; } ResilientStmt;
+typedef struct { StmtList *body; char *strategy; int retryCount; StmtList *recoveryBody; char *recovery_var; } ResilientStmt;
 typedef struct { char *policyName; char *target; StmtList *rules; } PolicyDeclStmt;
 typedef struct { char *name; StringList *capabilities; } NodeDeclStmt;
 typedef struct { char *name; StmtList *fields; } DistributedDeclStmt; 
@@ -246,7 +265,7 @@ struct Stmt {
     ClassDeclStmt class_decl; InterfaceDeclStmt interface_decl; UseDeclStmt use_decl; IfStmt if_stmt;
     WhileStmt while_stmt; ForStmt for_stmt; ReturnStmt return_stmt;
     BlockStmt block; BreakStmt break_stmt; ContinueStmt continue_stmt;
-    SwitchStmt switch_stmt; TryCatchStmt try_catch; PrintStmt print;
+    SwitchStmt switch_stmt; TryCatchStmt try_catch; ThrowStmt throw_stmt; PrintStmt print;
     ExternDeclStmt extern_decl;
     IntentDeclStmt intent_decl; ResolverDeclStmt resolver_decl;
 
@@ -291,6 +310,10 @@ Expr *createSetExpr(Expr *object, const char *name, Expr *value, int line, int c
 Expr *createIndexExpr(Expr *target, Expr *index, int line, int column);
 Expr *createSetIndexExpr(Expr *target, Expr *index, Expr *value, int line, int column);
 Expr *createListExpr(ExprList *elements, int line, int column);
+Expr *createSafeGetExpr(Expr *object, const char *name, int line, int column);
+Expr *createSafeIndexExpr(Expr *target, Expr *index, int line, int column);
+Expr *createSafeInvokeExpr(Expr *object, const char *name, ExprList *arguments, int line, int column);
+Expr *createCoalesceExpr(Expr *left, Expr *right, int line, int column);
 Expr *createDictionaryExpr(DictPairList *pairs, int line, int column);
 Expr *createTernaryExpr(Expr *cond, Expr *true_br, Expr *false_br, int line, int column);
 Expr *createLambdaExpr(StringList *params, StmtList *body, int line, int column);
@@ -321,11 +344,12 @@ Stmt *createBreakStmt(int line, int column);
 Stmt *createContinueStmt(int line, int column);
 Stmt *createSwitchStmt(Expr *value, SwitchCaseList *cases, StmtList *def, int line, int column);
 Stmt *createTryCatchStmt(StmtList *try_blk, const char *catch_var, StmtList *catch_blk, StmtList *finally_blk, int line, int column);
+Stmt *createThrowStmt(Expr *value, int line, int column);
 Stmt *createPrintStmt(Expr *expression, int line, int column);
 Stmt *createExternDeclStmt(const char *libPath, const char *symName, const char *name, StringList *params, int line, int column);
 Stmt *createIntentDeclStmt(const char *name, StringList *params, TypeInfo returnType, int line, int column);
-Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, int line, int column);
-Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, int line, int column);
+Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, ExprList *patterns, int line, int column);
+Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, const char *recovery_var, int line, int column);
 Stmt *createPolicyDeclStmt(const char *policyName, const char *target, StmtList *rules, int line, int column);
 Stmt *createNodeDeclStmt(const char *name, StringList *capabilities, int line, int column);
 Stmt *createDistributedDeclStmt(const char *name, StmtList *fields, int line, int column);

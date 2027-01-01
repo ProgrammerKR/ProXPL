@@ -1,0 +1,63 @@
+// Regression tests for real TCP networking (std.lib.net).
+//
+// The native layer was previously a mock (fake socket counter,
+// canned read() response). It is now backed by real blocking
+// POSIX/Winsock sockets. This test is fully self-contained: it
+// listens on an ephemeral loopback port, connects to itself via
+// the listen backlog, and exchanges bytes with the accepted side.
+
+use std.lib.net;
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+// Ephemeral-port listener + self-connect through the backlog.
+let listener = Net.tcpListener("127.0.0.1", 0);
+assertTrue(listener != null, "tcpListener returns a handle");
+
+let port = Net.listenerPort(listener);
+assertTrue(port > 0, "listenerPort reports the kernel-assigned port");
+
+let conn = Net.connect("127.0.0.1", port);
+assertTrue(conn != null, "connect succeeds against the backlog");
+
+let server = Net.accept(listener);
+assertTrue(server != null, "accept returns the queued connection");
+
+Net.write(conn, "hello prox");
+assertEq(Net.read(server), "hello prox", "bytes round-trip client -> server");
+
+Net.write(server, "reply-42");
+assertEq(Net.read(conn), "reply-42", "bytes round-trip server -> client");
+
+// EOF: after the peer closes, read returns the empty string.
+Net.close(conn);
+assertEq(Net.read(server), "", "read after peer close yields EOF empty string");
+
+Net.close(server);
+Net.close(listener);
+
+// Connection failure surfaces as null (closed listener port).
+let probe = Net.tcpListener("127.0.0.1", 0);
+let deadPort = Net.listenerPort(probe);
+Net.close(probe);
+assertEq(Net.connect("127.0.0.1", deadPort), null, "connect to closed port returns null");
+assertEq(Net.get("http://127.0.0.1:" + to_string(deadPort) + "/"), null, "http get to closed port returns null");
+assertEq(Net.get("https://127.0.0.1:" + to_string(deadPort) + "/"), null, "https URLs are rejected (no TLS)");
+
+print("ALL NET TESTS PASSED");

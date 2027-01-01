@@ -21,17 +21,21 @@ static void defineModuleFn(ObjModule* module, const char* name, NativeFn fn) {
     pop(&vm);
 }
 
+// The shared JSON engine in json_native.c (same parser/serializer
+// as std.native.json, including tensor support). This module
+// previously returned "{}" / null unconditionally (stub).
+extern Value prox_json_parse_text(const char* text, int length);
+extern Value prox_json_stringify_value(Value v);
+
 static Value native_encoding_jsonEncode(int argCount, Value* args) {
-    // Stub implementation
     if (argCount < 1) return NULL_VAL;
-    ObjString* result = copyString("{}", 2);
-    return OBJ_VAL(result);
+    return prox_json_stringify_value(args[0]);
 }
 
 static Value native_encoding_jsonDecode(int argCount, Value* args) {
-    // Stub implementation
     if (argCount < 1 || !IS_STRING(args[0])) return NULL_VAL;
-    return NULL_VAL;
+    ObjString* src = AS_STRING(args[0]);
+    return prox_json_parse_text(src->chars, src->length);
 }
 
 ObjModule* create_std_encoding_module() {

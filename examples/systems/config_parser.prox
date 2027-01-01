@@ -6,7 +6,7 @@ func parse_ini(content) {
     let config = {};
     let current_section = "global";
     
-    for (let i = 0; i < length(lines); i = i + 1) {
+    for (let i = 0; i < len(lines); i = i + 1) {
         let line = lines[i];
         // Extremely simplified parsing logic
         if (line != "") {

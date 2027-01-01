@@ -24,6 +24,12 @@ endmacro()
 add_prox_c_test(bytecode_tests vm/bytecode_tests.c)
 add_prox_c_test(test_opcode_roundtrip vm/test_opcode_roundtrip.c)
 add_prox_c_test(test_opcode_values vm/test_opcode_values.c)
+add_prox_c_test(verifier_test vm/verifier_test.c)
+add_prox_c_test(vm_stack_test vm/vm_stack_test.c)
+add_prox_c_test(gc_instance_test vm/gc_instance_test.c)
+add_prox_c_test(print_value_test vm/print_value_test.c)
+add_prox_c_test(type_checker_test vm/type_checker_test.c)
+add_prox_c_test(ir_scope_test vm/ir_scope_test.c)
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/run_empty_stdin.cmake"
 "if(WIN32)
@@ -47,8 +53,22 @@ macro(add_prox_script_suite SUITE_NAME SUITE_DIR LABEL_NAME)
     foreach(TEST_FILE ${SUITE_FILES})
         get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
 
-        # Exclude specific tests with known platform-specific issues
-        if(NOT WIN32 AND TEST_NAME STREQUAL "ffi_test")
+        # ffi_test.prox is platform-branched and resolves externs at
+        # runtime; it needs a libffi-enabled binary (LIBFFI_FOUND is
+        # set by the root CMakeLists.txt auto-detection).
+        if(TEST_NAME STREQUAL "ffi_test" AND NOT LIBFFI_FOUND)
+            continue()
+        endif()
+
+        # test_net_http.prox needs its loopback HTTP fixture
+        # (tests/integration/http_echo_server.py) started and its
+        # ephemeral port passed as argv[2]. tests/run_all_tests.sh
+        # provisions that fixture; under plain CTest the test
+        # could only SKIP-pass without testing anything, so it is
+        # not registered here. The script exits nonzero when run
+        # without a fixture port, so no other harness can
+        # false-pass it either.
+        if(TEST_NAME STREQUAL "test_net_http")
             continue()
         endif()
 

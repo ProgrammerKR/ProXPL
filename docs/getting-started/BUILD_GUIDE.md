@@ -62,5 +62,5 @@ ctest --test-dir build --output-on-failure
 
 ---
 
-**Status**: Stable (v1.6.5)
+**Status**: Stable (v1.7.0)
 **See Also**: [README.md](../README.md), [PRM Guide](PRM.md)

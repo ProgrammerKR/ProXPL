@@ -1,0 +1,46 @@
+// Regression tests: UI tag spellings are ordinary identifiers
+// outside UI declarations.
+//
+// The scanner emits dedicated tokens for bare `P`, `H1`..`H3`
+// and tag names like `Button`. Before this fix those tokens
+// were rejected in name positions (class P, let H1, parameters
+// named P, ...) and even hijacked statement parsing, so normal
+// programs using such names failed to parse. UI declarations
+// after `use std.ui;` are unaffected (covered by the UI
+// examples, which still transpile).
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+class P {
+    func hi() { return "hi-from-P"; }
+}
+assertEq(P().hi(), "hi-from-P", "class named P instantiates");
+
+let H1 = 10;
+let Button = 20;
+let total = H1 + Button;
+assertEq(total, 30, "variables named H1 and Button");
+
+func H2() { return 3; }
+assertEq(H2(), 3, "function named H2");
+
+class H3 {
+    func m() { return "m3"; }
+}
+assertEq(H3().m(), "m3", "class named H3 instantiates");
+
+func ident(P) { return P; }
+assertEq(ident(7), 7, "parameter named P");
+
+let Div = 1;
+let section = 2;
+assertEq(Div + section, 3, "tag-like names Div/section as variables");
+
+print("ALL RESERVED-NAME TESTS PASSED");

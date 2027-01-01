@@ -21,6 +21,7 @@ typedef struct {
   bool hadError;
   bool uiEnabled;
   const char *source;
+  int depth; // parser recursion depth guard (see MAX_PARSE_DEPTH)
 } Parser;
 
 // Initialize parser with token array and source code

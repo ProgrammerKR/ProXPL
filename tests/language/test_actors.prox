@@ -1,0 +1,213 @@
+// Regression tests for synchronous actors.
+//
+// Actors were fully parsed (fields + receive blocks, `!` send and
+// `?` request expressions) but codegen stubbed them to OP_NIL /
+// no-ops, so `counter ! Increment` silently did nothing. They now
+// compile onto the class machinery: field initializers run in a
+// synthesized init, receive handlers become receive$<Tag> /
+// receive$type:<Type> / receive$* methods, and OP_ACTOR_SEND /
+// OP_ACTOR_REQUEST dispatch synchronously (no fibers/mailbox;
+// `spawn` remains unsupported).
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+// The documented example (docs/releases/v1.6.4.md), minus spawn/await.
+actor Counter {
+    let count: int = 0;
+
+    receive Increment {
+        this.count = this.count + 1;
+    }
+
+    receive GetCount: int {
+        return this.count;
+    }
+
+    receive Reset {
+        this.count = 0;
+    }
+}
+
+let counter = Counter();
+counter ! Increment;
+counter ! Increment;
+counter ! Increment;
+assertEq(counter ? GetCount, 3, "named sends then request reads state");
+counter ! Reset;
+assertEq(counter ? GetCount, 0, "Reset handler zeroes state");
+
+// String-literal messages are tags too.
+counter ! "Increment";
+assertEq(counter ? GetCount, 1, "string tag hits the named handler");
+
+// A void handler's request result is null.
+let voidResult = counter ? Increment;
+assertTrue(voidResult == null, "void request handler returns null");
+assertEq(counter ? GetCount, 2, "void request still ran the handler");
+
+// Instances do not share state.
+let other = Counter();
+other ! Increment;
+assertEq(other ? GetCount, 1, "second instance counts independently");
+assertEq(counter ? GetCount, 2, "first instance unaffected");
+
+// Fields without initializers start as null.
+actor Misc {
+    let data;
+    receive GetData { return this.data; }
+}
+assertTrue((Misc() ? GetData) == null, "uninitialized field reads null");
+
+// Catch-all handler receives number, string, and named-tag payloads.
+actor Echo {
+    let seen = "none";
+    let n = 0;
+
+    receive(msg) {
+        this.seen = msg;
+        this.n = this.n + 1;
+    }
+
+    receive GetSeen: string { return this.seen; }
+    receive GetN: int { return this.n; }
+}
+
+let echo = Echo();
+echo ! 42;
+assertEq(echo ? GetSeen, 42, "catch-all receives number payload");
+echo ! "hello";
+assertEq(echo ? GetSeen, "hello", "catch-all receives string payload");
+echo ! Whatever;
+assertEq(echo ? GetSeen, "Whatever", "catch-all receives tag name as payload");
+assertEq(echo ? GetN, 3, "catch-all counted all messages");
+
+// Typed handler matches only its payload type.
+actor NumTyped {
+    let hits = 0;
+    receive(msg: number) { this.hits = this.hits + 1; }
+    receive GetHits: int { return this.hits; }
+}
+
+let numTyped = NumTyped();
+numTyped ! 7;
+assertEq(numTyped ? GetHits, 1, "typed handler accepts number payload");
+
+let typedMsg = "";
+try {
+    numTyped ! "text";
+} catch (e) {
+    typedMsg = e;
+}
+assertEq(typedMsg, "Actor 'NumTyped' has no handler for message 'text'.",
+         "string payload to typed-only actor is a catchable error");
+assertEq(numTyped ? GetHits, 1, "rejected payload did not run the handler");
+
+// Unhandled named message and unhandled request are catchable errors.
+let unhandledMsg = "";
+try {
+    counter ! Explode;
+} catch (e) {
+    unhandledMsg = e;
+}
+assertEq(unhandledMsg, "Actor 'Counter' has no handler for message 'Explode'.",
+         "unhandled named message errors loudly");
+
+let unhandledReq = "";
+try {
+    let ignored = counter ? Nope;
+} catch (e) {
+    unhandledReq = e;
+}
+assertEq(unhandledReq, "Actor 'Counter' has no handler for request 'Nope'.",
+         "unhandled request errors loudly");
+
+// Actor-to-actor forwarding (reentrant synchronous dispatch).
+actor Sink {
+    let last = "";
+    receive(msg) { this.last = msg; }
+    receive GetLast: string { return this.last; }
+}
+
+actor Forwarder {
+    let target = null;
+    receive Forward {
+        this.target ! "forwarded";
+    }
+}
+
+let sink = Sink();
+let forwarder = Forwarder();
+forwarder.target = sink;
+forwarder ! Forward;
+assertEq(sink ? GetLast, "forwarded", "handler can send to another actor");
+
+// await is a pass-through over the synchronous request.
+let awaited = await counter ? GetCount;
+assertEq(awaited, 2, "await request form works");
+
+// Actors can be declared in function scope.
+func makeLocal() {
+    actor Local {
+        let v = 99;
+        receive Get: int { return this.v; }
+    }
+    let inst = Local();
+    return inst ? Get;
+}
+assertEq(makeLocal(), 99, "function-local actor works");
+
+// Non-instance targets and constructor arity are catchable errors.
+let badTarget = "";
+try {
+    let five = 5;
+    five ! Ping;
+} catch (e) {
+    badTarget = e;
+}
+assertEq(badTarget, "Actor send target must be an actor instance.",
+         "send to a non-instance errors");
+
+let badArity = "";
+try {
+    let bad = Counter(1);
+} catch (e) {
+    badArity = e;
+}
+assertEq(badArity, "Expected 0 arguments but got 1.",
+         "actor construction takes no arguments");
+
+// spawn: synchronous in this runtime (construction is already
+// immediate), so the documented form runs as written.
+let spawned = spawn Counter();
+spawned ! Increment;
+assertEq(spawned ? GetCount, 1, "spawn constructs an actor instance");
+
+async func docsMain() {
+    let counter = spawn Counter();
+    counter ! Increment;
+    counter ! Increment;
+    counter ! Increment;
+    let value = await counter ? GetCount;
+    return value;
+}
+assertEq(docsMain(), 3, "documented spawn/await example yields 3");
+
+assertEq(spawn 5, 5, "spawn of a plain value evaluates to it");
+
+print("ALL ACTOR TESTS PASSED");

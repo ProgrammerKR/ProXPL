@@ -1,0 +1,7 @@
+// Fixture for test_check_flag.prox: well-typed program.
+// (Kept as .txt so the suite/Cinder globs treat it as data,
+// not as a standalone test script.)
+func answer(): int {
+    return 42;
+}
+print(answer());

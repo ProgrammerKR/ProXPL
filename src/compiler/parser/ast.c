@@ -9,10 +9,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+// AST allocation is GC-accounted to the global VM (see gc.h ownership rules).
+extern VM vm;
+
 // --- List Management Functions ---
 
 ExprList *createExprList() {
-  ExprList *list = ALLOCATE(ExprList, 1);
+  ExprList *list = ALLOCATE(&vm, ExprList, 1);
   list->items = NULL;
   list->count = 0;
   list->capacity = 0;
@@ -23,7 +26,7 @@ void appendExpr(ExprList *list, Expr *expr) {
   if (list->capacity < list->count + 1) {
     int oldCap = list->capacity;
     list->capacity = GROW_CAPACITY(oldCap);
-    list->items = GROW_ARRAY(Expr *, list->items, oldCap, list->capacity);
+    list->items = GROW_ARRAY(&vm, Expr *, list->items, oldCap, list->capacity);
   }
   list->items[list->count++] = expr;
 }
@@ -33,12 +36,12 @@ void freeExprList(ExprList *list) {
   for (int i = 0; i < list->count; i++) {
     freeExpr(list->items[i]);
   }
-  FREE_ARRAY(Expr *, list->items, list->capacity);
-  FREE(ExprList, list);
+  FREE_ARRAY(&vm, Expr *, list->items, list->capacity);
+  FREE(&vm, ExprList, list);
 }
 
 StmtList *createStmtList() {
-  StmtList *list = ALLOCATE(StmtList, 1);
+  StmtList *list = ALLOCATE(&vm, StmtList, 1);
   list->items = NULL;
   list->count = 0;
   list->capacity = 0;
@@ -49,7 +52,7 @@ void appendStmt(StmtList *list, Stmt *stmt) {
   if (list->capacity < list->count + 1) {
     int oldCap = list->capacity;
     list->capacity = GROW_CAPACITY(oldCap);
-    list->items = GROW_ARRAY(Stmt *, list->items, oldCap, list->capacity);
+    list->items = GROW_ARRAY(&vm, Stmt *, list->items, oldCap, list->capacity);
   }
   list->items[list->count++] = stmt;
 }
@@ -59,12 +62,12 @@ void freeStmtList(StmtList *list) {
   for (int i = 0; i < list->count; i++) {
     freeStmt(list->items[i]);
   }
-  FREE_ARRAY(Stmt *, list->items, list->capacity);
-  FREE(StmtList, list);
+  FREE_ARRAY(&vm, Stmt *, list->items, list->capacity);
+  FREE(&vm, StmtList, list);
 }
 
 StringList *createStringList() {
-  StringList *list = ALLOCATE(StringList, 1);
+  StringList *list = ALLOCATE(&vm, StringList, 1);
   list->items = NULL;
   list->count = 0;
   list->capacity = 0;
@@ -75,7 +78,7 @@ void appendString(StringList *list, const char *str) {
   if (list->capacity < list->count + 1) {
     int oldCap = list->capacity;
     list->capacity = GROW_CAPACITY(oldCap);
-    list->items = GROW_ARRAY(char *, list->items, oldCap, list->capacity);
+    list->items = GROW_ARRAY(&vm, char *, list->items, oldCap, list->capacity);
   }
   list->items[list->count++] = strdup(str);
 }
@@ -85,12 +88,12 @@ void freeStringList(StringList *list) {
   for (int i = 0; i < list->count; i++) {
     free(list->items[i]);
   }
-  FREE_ARRAY(char *, list->items, list->capacity);
-  FREE(StringList, list);
+  FREE_ARRAY(&vm, char *, list->items, list->capacity);
+  FREE(&vm, StringList, list);
 }
 
 DictPairList *createDictPairList() {
-  DictPairList *list = ALLOCATE(DictPairList, 1);
+  DictPairList *list = ALLOCATE(&vm, DictPairList, 1);
   list->items = NULL;
   list->count = 0;
   list->capacity = 0;
@@ -101,7 +104,7 @@ void appendDictPair(DictPairList *list, Expr *key, Expr *value) {
   if (list->capacity < list->count + 1) {
     int oldCap = list->capacity;
     list->capacity = GROW_CAPACITY(oldCap);
-    list->items = GROW_ARRAY(DictPair, list->items, oldCap, list->capacity);
+    list->items = GROW_ARRAY(&vm, DictPair, list->items, oldCap, list->capacity);
   }
   list->items[list->count].key = key;
   list->items[list->count].value = value;
@@ -114,12 +117,12 @@ void freeDictPairList(DictPairList *list) {
     freeExpr(list->items[i].key);
     freeExpr(list->items[i].value);
   }
-  FREE_ARRAY(DictPair, list->items, list->capacity);
-  FREE(DictPairList, list);
+  FREE_ARRAY(&vm, DictPair, list->items, list->capacity);
+  FREE(&vm, DictPairList, list);
 }
 
 SwitchCaseList *createSwitchCaseList() {
-  SwitchCaseList *list = ALLOCATE(SwitchCaseList, 1);
+  SwitchCaseList *list = ALLOCATE(&vm, SwitchCaseList, 1);
   list->items = NULL;
   list->count = 0;
   list->capacity = 0;
@@ -130,7 +133,7 @@ void appendSwitchCase(SwitchCaseList *list, Expr *value, StmtList *statements) {
   if (list->capacity < list->count + 1) {
     int oldCap = list->capacity;
     list->capacity = GROW_CAPACITY(oldCap);
-    list->items = GROW_ARRAY(SwitchCase, list->items, oldCap, list->capacity);
+    list->items = GROW_ARRAY(&vm, SwitchCase, list->items, oldCap, list->capacity);
   }
   list->items[list->count].value = value;
   list->items[list->count].statements = statements;
@@ -143,14 +146,14 @@ void freeSwitchCaseList(SwitchCaseList *list) {
     freeExpr(list->items[i].value);
     freeStmtList(list->items[i].statements);
   }
-  FREE_ARRAY(SwitchCase, list->items, list->capacity);
-  FREE(SwitchCaseList, list);
+  FREE_ARRAY(&vm, SwitchCase, list->items, list->capacity);
+  FREE(&vm, SwitchCaseList, list);
 }
 
 // --- Expression Creation Functions ---
 
 static Expr *allocExpr(ExprType type, int line, int column) {
-  Expr *expr = ALLOCATE(Expr, 1);
+  Expr *expr = ALLOCATE(&vm, Expr, 1);
   memset(expr, 0, sizeof(Expr));
   expr->type = type;
   expr->line = line;
@@ -160,7 +163,7 @@ static Expr *allocExpr(ExprType type, int line, int column) {
 }
 
 static Stmt *allocStmt(StmtType type, int line, int column) {
-  Stmt *stmt = ALLOCATE(Stmt, 1);
+  Stmt *stmt = ALLOCATE(&vm, Stmt, 1);
   memset(stmt, 0, sizeof(Stmt));
   stmt->type = type;
   stmt->line = line;
@@ -207,6 +210,7 @@ Expr *createUnaryExpr(const char *op, Expr *right, int line, int column) {
 Expr *createLiteralExpr(Value value, int line, int column) {
   Expr *expr = allocExpr(EXPR_LITERAL, line, column);
   expr->as.literal.value = value;
+  expr->as.literal.isFloatLiteral = false;
   return expr;
 }
 
@@ -279,6 +283,35 @@ Expr *createSetIndexExpr(Expr *target, Expr *index, Expr *value, int line, int c
 Expr *createListExpr(ExprList *elements, int line, int column) {
   Expr *expr = allocExpr(EXPR_LIST, line, column);
   expr->as.list.elements = elements;
+  return expr;
+}
+
+Expr *createSafeGetExpr(Expr *object, const char *name, int line, int column) {
+  Expr *expr = allocExpr(EXPR_SAFE_GET, line, column);
+  expr->as.safe_get.object = object;
+  expr->as.safe_get.name = name ? strdup(name) : NULL;
+  return expr;
+}
+
+Expr *createSafeIndexExpr(Expr *target, Expr *index, int line, int column) {
+  Expr *expr = allocExpr(EXPR_SAFE_INDEX, line, column);
+  expr->as.safe_index.target = target;
+  expr->as.safe_index.index = index;
+  return expr;
+}
+
+Expr *createSafeInvokeExpr(Expr *object, const char *name, ExprList *arguments, int line, int column) {
+  Expr *expr = allocExpr(EXPR_SAFE_INVOKE, line, column);
+  expr->as.safe_invoke.object = object;
+  expr->as.safe_invoke.name = name ? strdup(name) : NULL;
+  expr->as.safe_invoke.arguments = arguments;
+  return expr;
+}
+
+Expr *createCoalesceExpr(Expr *left, Expr *right, int line, int column) {
+  Expr *expr = allocExpr(EXPR_COALESCE, line, column);
+  expr->as.coalesce.left = left;
+  expr->as.coalesce.right = right;
   return expr;
 }
 
@@ -532,6 +565,12 @@ Stmt *createTryCatchStmt(StmtList *try_blk, const char *catch_var,
   return stmt;
 }
 
+Stmt *createThrowStmt(Expr *value, int line, int column) {
+  Stmt *stmt = allocStmt(STMT_THROW, line, column);
+  stmt->as.throw_stmt.value = value;
+  return stmt;
+}
+
 Stmt *createPrintStmt(Expr *expression, int line, int column) {
   Stmt *stmt = allocStmt(STMT_PRINT, line, column);
   stmt->as.print.expression = expression;
@@ -555,20 +594,22 @@ Stmt *createIntentDeclStmt(const char *name, StringList *params, TypeInfo return
   return stmt;
 }
 
-Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, int line, int column) {
+Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, ExprList *patterns, int line, int column) {
   Stmt *stmt = allocStmt(STMT_RESOLVER_DECL, line, column);
   stmt->as.resolver_decl.name = name ? strdup(name) : NULL;
   stmt->as.resolver_decl.targetIntent = targetIntent ? strdup(targetIntent) : NULL;
   stmt->as.resolver_decl.body = body;
+  stmt->as.resolver_decl.patterns = patterns;
   return stmt;
 }
 
-Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, int line, int column) {
+Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, const char *recovery_var, int line, int column) {
   Stmt *stmt = allocStmt(STMT_RESILIENT, line, column);
   stmt->as.resilient.body = body;
   stmt->as.resilient.strategy = strategy ? strdup(strategy) : NULL;
   stmt->as.resilient.retryCount = retryCount;
   stmt->as.resilient.recoveryBody = recoveryBody;
+  stmt->as.resilient.recovery_var = recovery_var ? strdup(recovery_var) : NULL;
   return stmt;
 }
 
@@ -627,7 +668,7 @@ Stmt *createTensorDeclStmt(const char *name, const char *dataType, int *dims, in
   stmt->as.tensor_decl.dataType = dataType ? strdup(dataType) : NULL;
   stmt->as.tensor_decl.dimCount = (dimCount > 0 && dims != NULL) ? dimCount : 0;
   if (stmt->as.tensor_decl.dimCount > 0) {
-    stmt->as.tensor_decl.dims = ALLOCATE(int, stmt->as.tensor_decl.dimCount);
+    stmt->as.tensor_decl.dims = ALLOCATE(&vm, int, stmt->as.tensor_decl.dimCount);
     memcpy(stmt->as.tensor_decl.dims, dims, sizeof(int) * (size_t)stmt->as.tensor_decl.dimCount);
   } else {
     stmt->as.tensor_decl.dims = NULL;
@@ -752,6 +793,23 @@ void freeExpr(Expr *expr) {
   case EXPR_LIST:
     freeExprList(expr->as.list.elements);
     break;
+  case EXPR_SAFE_GET:
+    freeExpr(expr->as.safe_get.object);
+    free(expr->as.safe_get.name);
+    break;
+  case EXPR_SAFE_INDEX:
+    freeExpr(expr->as.safe_index.target);
+    freeExpr(expr->as.safe_index.index);
+    break;
+  case EXPR_SAFE_INVOKE:
+    freeExpr(expr->as.safe_invoke.object);
+    free(expr->as.safe_invoke.name);
+    freeExprList(expr->as.safe_invoke.arguments);
+    break;
+  case EXPR_COALESCE:
+    freeExpr(expr->as.coalesce.left);
+    freeExpr(expr->as.coalesce.right);
+    break;
   case EXPR_DICTIONARY:
     freeDictPairList(expr->as.dictionary.pairs);
     break;
@@ -803,7 +861,7 @@ void freeExpr(Expr *expr) {
   }
 
   freeTypeInfoFields(&expr->inferredType);
-  FREE(Expr, expr);
+  FREE(&vm, Expr, expr);
 }
 
 void freeStmt(Stmt *stmt) {
@@ -841,6 +899,7 @@ void freeStmt(Stmt *stmt) {
   case STMT_FUNC_DECL:
     free(stmt->as.func_decl.name);
     if (stmt->as.func_decl.params) freeStringList(stmt->as.func_decl.params);
+    if (stmt->as.func_decl.paramTypes) freeStringList(stmt->as.func_decl.paramTypes);
     if (stmt->as.func_decl.body) freeStmtList(stmt->as.func_decl.body);
     if (stmt->as.func_decl.contextCondition) freeExpr(stmt->as.func_decl.contextCondition);
     if (stmt->as.func_decl.genericParams) freeStringList(stmt->as.func_decl.genericParams);
@@ -898,6 +957,9 @@ void freeStmt(Stmt *stmt) {
     freeStmtList(stmt->as.try_catch.catch_block);
     freeStmtList(stmt->as.try_catch.finally_block);
     break;
+  case STMT_THROW:
+    freeExpr(stmt->as.throw_stmt.value);
+    break;
   case STMT_PRINT:
     freeExpr(stmt->as.print.expression);
     break;
@@ -910,17 +972,20 @@ void freeStmt(Stmt *stmt) {
   case STMT_INTENT_DECL:
     free(stmt->as.intent_decl.name);
     freeStringList(stmt->as.intent_decl.params);
+    freeStringList(stmt->as.intent_decl.paramTypes);
     freeTypeInfoFields(&stmt->as.intent_decl.returnType);
     break;
   case STMT_RESOLVER_DECL:
     free(stmt->as.resolver_decl.name);
     free(stmt->as.resolver_decl.targetIntent);
     freeStmtList(stmt->as.resolver_decl.body);
+    freeExprList(stmt->as.resolver_decl.patterns);
     break;
   case STMT_RESILIENT:
     freeStmtList(stmt->as.resilient.body);
     if(stmt->as.resilient.strategy) free(stmt->as.resilient.strategy);
     if(stmt->as.resilient.recoveryBody) freeStmtList(stmt->as.resilient.recoveryBody);
+    if(stmt->as.resilient.recovery_var) free(stmt->as.resilient.recovery_var);
     break;
   case STMT_POLICY_DECL:
     free(stmt->as.policy_decl.policyName);
@@ -955,7 +1020,7 @@ void freeStmt(Stmt *stmt) {
     free(stmt->as.tensor_decl.name);
     free(stmt->as.tensor_decl.dataType);
     if (stmt->as.tensor_decl.dims) {
-      FREE_ARRAY(int, stmt->as.tensor_decl.dims, stmt->as.tensor_decl.dimCount);
+      FREE_ARRAY(&vm, int, stmt->as.tensor_decl.dims, stmt->as.tensor_decl.dimCount);
     }
     freeExpr(stmt->as.tensor_decl.initializer);
     break;
@@ -994,6 +1059,6 @@ void freeStmt(Stmt *stmt) {
     break;
   }
 
-  FREE(Stmt, stmt);
+  FREE(&vm, Stmt, stmt);
 }
 

@@ -33,6 +33,36 @@ typedef struct Scope {
 typedef struct {
     int errorCount;
     Scope* currentScope;
+    // One-shot flag: when set, the next STMT_FUNC_DECL checked does
+    // NOT register its name as a bare symbol (and the flag clears).
+    // Used for class/trait/layer methods: at runtime a bare name
+    // inside a method resolves to a local or global, never to a
+    // method (methods are reached via this./obj./Class.), so
+    // registering method names as bare symbols made the checker
+    // resolve e.g. split(s, ",") inside split(s) to the method
+    // itself and report false arity errors (std/lib/regex.prox).
+    // It also leaked method names into the enclosing scope.
+    bool suppressNextFuncDefine;
+    // Declared return type of the innermost function whose body is
+    // being checked, or NULL when there is none / the function has
+    // no return annotation (permissive). STMT_RETURN matches its
+    // value against this (the old TODO in the RETURN case). Lambdas
+    // are not body-checked by this checker, so returns inside them
+    // never consult it.
+    TypeInfo* currentReturnType;
+    // Name of the class whose methods are currently being
+    // checked (NULL outside class bodies). Names `this`
+    // expressions for nominal class checking; restored after
+    // the class body.
+    char* currentClassName;
+    // Superclass registry for nominal compatibility: parallel
+    // arrays (classSupers[i] is the superclass of classNames[i],
+    // NULL when none). Checker-owned copies, freed by
+    // freeTypeChecker.
+    char** classNames;
+    char** classSupers;
+    int classCount;
+    int classCapacity;
 } TypeChecker;
 
 // --- API ---

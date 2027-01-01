@@ -49,6 +49,7 @@ typedef struct {
   Token previous;
   bool hadError;
   bool panicMode;
+  int depth; // parsePrecedence recursion guard (adversarial nesting)
 } CompilerParser;
 
 CompilerParser compParser;
@@ -119,20 +120,37 @@ static void emitReturn() {
   emitByte(OP_RETURN);
 }
 
-static uint8_t makeConstant(Value value) {
+// Add a value to the constant pool, returning its index.
+// The pool is addressed by 24-bit operands in the long forms
+// (OP_CONSTANT_LONG and friends), lifting the old 256-entry
+// chunk ceiling; beyond 2^24 constants is a hard error.
+static int makeConstantIndex(Value value) {
   push(&vm, value);
   int constant = addConstant(currentChunk(), value);
   pop(&vm);
-  if (constant > UINT8_MAX) {
+  if (constant > 0xffffff) {
     error("Too many constants in one chunk.");
     return 0;
   }
 
-  return (uint8_t)constant;
+  return constant;
+}
+
+// Emit a constant-pool index operand, using `longOp` with a
+// 3-byte little-endian index when the index exceeds 255.
+static void emitConstIndexOp(uint8_t shortOp, uint8_t longOp, int constant) {
+  if (constant > 255) {
+    emitByte(longOp);
+    emitByte((uint8_t)(constant & 0xff));
+    emitByte((uint8_t)((constant >> 8) & 0xff));
+    emitByte((uint8_t)((constant >> 16) & 0xff));
+  } else {
+    emitBytes(shortOp, (uint8_t)constant);
+  }
 }
 
 static void emitConstant(Value value) {
-  emitBytes(OP_CONSTANT, makeConstant(value));
+  emitConstIndexOp(OP_CONSTANT, OP_CONSTANT_LONG, makeConstantIndex(value));
 }
 
 static void initCompiler(Compiler* compiler, CompFunctionType type) {
@@ -170,8 +188,8 @@ static void declaration();
 static ParseRule* getRule(PxTokenType type);
 static void parsePrecedence(Precedence precedence);
 
-static uint8_t identifierConstant(Token* name) {
-  return makeConstant(OBJ_VAL(copyString(name->start, name->length)));
+static int identifierConstant(Token* name) {
+  return makeConstantIndex(OBJ_VAL(copyString(name->start, name->length)));
 }
 
 static bool identifiersEqual(Token* a, Token* b) {
@@ -217,7 +235,7 @@ static void declareVariable() {
   addLocal(*name);
 }
 
-static uint8_t parseVariable(const char* errorMessage) {
+static int parseVariable(const char* errorMessage) {
   consume(TOKEN_IDENTIFIER, errorMessage);
 
   declareVariable();
@@ -231,17 +249,18 @@ static void markInitialized() {
   current->locals[current->localCount - 1].depth = current->scopeDepth;
 }
 
-static void defineVariable(uint8_t global) {
+static void defineVariable(int global) {
   if (current->scopeDepth > 0) {
     markInitialized();
     return;
   }
 
-  emitBytes(OP_DEFINE_GLOBAL, global);
+  emitConstIndexOp(OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, global);
 }
 
 static void namedVariable(Token name, bool canAssign) {
   uint8_t getOp, setOp;
+  bool isGlobal = false;
   int arg = resolveLocal(current, &name);
   if (arg != -1) {
     getOp = OP_GET_LOCAL;
@@ -250,13 +269,22 @@ static void namedVariable(Token name, bool canAssign) {
     arg = identifierConstant(&name);
     getOp = OP_GET_GLOBAL;
     setOp = OP_SET_GLOBAL;
+    isGlobal = true;
   }
 
   if (canAssign && match(TOKEN_EQUAL)) {
     expression();
-    emitBytes(setOp, (uint8_t)arg);
+    if (isGlobal) {
+      emitConstIndexOp(setOp, OP_SET_GLOBAL_LONG, arg);
+    } else {
+      emitBytes(setOp, (uint8_t)arg);
+    }
   } else {
-    emitBytes(getOp, (uint8_t)arg);
+    if (isGlobal) {
+      emitConstIndexOp(getOp, OP_GET_GLOBAL_LONG, arg);
+    } else {
+      emitBytes(getOp, (uint8_t)arg);
+    }
   }
 }
 
@@ -268,7 +296,11 @@ static void binary(bool canAssign) {
   (void)canAssign;
   PxTokenType operatorType = compParser.previous.type;
   ParseRule* rule = getRule(operatorType);
-  parsePrecedence((Precedence)(rule->precedence + 1));
+  // `**` is right-associative (2**3**2 == 2**(3**2)); all other
+  // binary operators here are left-associative (+1 skips peers).
+  Precedence rhsPrec = (Precedence)(rule->precedence +
+      (operatorType == TOKEN_STAR_STAR ? 0 : 1));
+  parsePrecedence(rhsPrec);
 
   switch (operatorType) {
     case TOKEN_EQUAL_EQUAL:   emitByte(OP_EQUAL); break;
@@ -281,6 +313,8 @@ static void binary(bool canAssign) {
     case TOKEN_MINUS:         emitByte(OP_SUBTRACT); break;
     case TOKEN_STAR:          emitByte(OP_MULTIPLY); break;
     case TOKEN_SLASH:         emitByte(OP_DIVIDE); break;
+    case TOKEN_PERCENT:       emitByte(OP_MODULO); break;
+    case TOKEN_STAR_STAR:     emitByte(OP_POWER); break;
     default: return; // Unreachable.
   }
 }
@@ -307,10 +341,48 @@ static void number(bool canAssign) {
   emitConstant(NUMBER_VAL(value));
 }
 
+
+// Unescape a double-quoted string literal body (SPEC.md: \n \t \r \" \\ \0).
+// Unknown escapes keep both characters (e.g. "\d" stays backslash+d),
+// preserving regex patterns and Windows paths written with single
+// backslashes. Template literals already unescape separately.
+static char* unescapeStringLiteral(const char* start, int len, int* outLen) {
+    char* out = (char*)malloc((size_t)len + 1);
+    if (!out) { if (outLen) *outLen = 0; return NULL; }
+    int o = 0;
+    for (int i = 0; i < len; i++) {
+        char c = start[i];
+        if (c == '\\' && i + 1 < len) {
+            char e = start[i + 1];
+            switch (e) {
+                case 'n': out[o++] = '\n'; i++; continue;
+                case 't': out[o++] = '\t'; i++; continue;
+                case 'r': out[o++] = '\r'; i++; continue;
+                case '"': out[o++] = '"'; i++; continue;
+                case '\\': out[o++] = '\\'; i++; continue;
+                case '0': out[o++] = '\0'; i++; continue;
+                default:
+                    out[o++] = c;
+                    out[o++] = e;
+                    i++;
+                    continue;
+            }
+        }
+        out[o++] = c;
+    }
+    out[o] = '\0';
+    if (outLen) *outLen = o;
+    return out;
+}
+
 static void string(bool canAssign) {
   (void)canAssign;
   int len = compParser.previous.length >= 2 ? compParser.previous.length - 2 : 0;
-  emitConstant(OBJ_VAL(copyString(compParser.previous.start + 1, len)));
+  int unescapedLen = 0;
+  char* str = unescapeStringLiteral(compParser.previous.start + 1, len, &unescapedLen);
+  if (!str) { emitConstant(OBJ_VAL(copyString("", 0))); return; }
+  emitConstant(OBJ_VAL(copyString(str, unescapedLen)));
+  free(str);
 }
 
 static void unary(bool canAssign) {
@@ -337,6 +409,8 @@ ParseRule rules[] = {
   [TOKEN_SEMICOLON]     = {NULL,     NULL,   PREC_NONE},
   [TOKEN_SLASH]         = {NULL,     binary, PREC_FACTOR},
   [TOKEN_STAR]          = {NULL,     binary, PREC_FACTOR},
+  [TOKEN_PERCENT]       = {NULL,     binary, PREC_FACTOR},
+  [TOKEN_STAR_STAR]     = {NULL,     binary, PREC_FACTOR},
   [TOKEN_BANG]          = {unary,    NULL,   PREC_NONE},
   [TOKEN_BANG_EQUAL]    = {NULL,     binary, PREC_EQUALITY},
   [TOKEN_EQUAL]         = {NULL,     NULL,   PREC_NONE},
@@ -368,7 +442,17 @@ ParseRule rules[] = {
   [TOKEN_EOF]           = {NULL,     NULL,   PREC_NONE},
 };
 
+// Guards adversarial nesting (100k parenthesized expressions
+// segfaulted the C stack here). Each level descends through
+// grouping -> expression -> parsePrecedence, so cap at 1000.
+#define MAX_COMPILE_DEPTH 1000
+
 static void parsePrecedence(Precedence precedence) {
+  if (compParser.depth >= MAX_COMPILE_DEPTH) {
+    errorAtCurrent("Too much nesting.");
+    return;
+  }
+  compParser.depth++;
   advance();
   ParseFn prefixRule = getRule(compParser.previous.type)->prefix;
   if (prefixRule == NULL) {
@@ -388,6 +472,7 @@ static void parsePrecedence(Precedence precedence) {
   if (canAssign && match(TOKEN_EQUAL)) {
     error("Invalid assignment target.");
   }
+  compParser.depth--;
 }
 
 static ParseRule* getRule(PxTokenType type) {
@@ -402,7 +487,7 @@ static void expression() {
 }
 
 static void varDeclaration() {
-  uint8_t global = parseVariable("Expect variable name.");
+  int global = parseVariable("Expect variable name.");
 
   if (match(TOKEN_EQUAL)) {
     expression();
@@ -480,6 +565,7 @@ ObjFunction* compile(const char* source) {
   compParser.source = source;
   compParser.hadError = false;
   compParser.panicMode = false;
+  compParser.depth = 0;
 
   advance();
 
@@ -491,10 +577,10 @@ ObjFunction* compile(const char* source) {
   return compParser.hadError ? NULL : function;
 }
 
-void markCompilerRoots(void) {
+void markCompilerRoots(VM* pvm) {
   Compiler* compiler = current;
   while (compiler != NULL) {
-    markObject((Obj*)compiler->function);
+    markObject(pvm, (Obj*)compiler->function);
     compiler = compiler->enclosing;
   }
 }

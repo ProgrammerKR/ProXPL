@@ -1,6 +1,6 @@
 # ProX Programming Language Specification
 
-**Version:** 1.6.5  
+**Version:** 1.7.0  
 **Status:** Living Specification  
 **Date:** December 2026  
 **Author:** ProXPL Design Team  
@@ -154,7 +154,9 @@ Expressions evaluate to a value. Precedence follows standard C/Java rules.
 ```ebnf
 expression ::= assignment
 assignment ::= IDENTIFIER "=" assignment
-             | logicOr
+             | ternary
+ternary    ::= coalesce ( "?" expression ":" ternary )?
+coalesce   ::= logicOr ( "??" logicOr )*
 logicOr    ::= logicAnd ( "||" logicAnd )*
 logicAnd   ::= equality ( "&&" equality )*
 equality   ::= comparison ( ( "!=" | "==" ) comparison )*
@@ -162,11 +164,23 @@ comparison ::= term ( ( ">" | ">=" | "<" | "<=" ) term )*
 term       ::= factor ( ( "-" | "+" ) factor )*
 factor     ::= unary ( ( "/" | "*" | "%" ) unary )*
 unary      ::= ( "!" | "-" ) unary | call
-call       ::= primary ( "(" arguments? ")" | "." IDENTIFIER )*
+call       ::= primary ( "(" arguments? ")" | "." IDENTIFIER
+             | "?." IDENTIFIER ( "(" arguments? ")" )?
+             | "?." "[" expression "]" | "[" expression "]" )*
 primary    ::= NUMBER | STRING | "true" | "false" | "null"
              | "(" expression ")" | IDENTIFIER
              | "[" elements? "]" | "{" members? "}"
+             | "[" expression "for" IDENTIFIER "in" expression ("if" expression)? "]"
+             | TEMPLATE_STRING
 ```
+
+**List comprehensions.** `[value for var in iterable]` builds a list by iterating `iterable` (a list, a tensor, or a string — strings iterate by character) and collecting `value` for each binding of `var`; an optional trailing `if cond` keeps only matching elements. The loop variable is scoped to the comprehension (it neither leaks nor clobbers an outer variable of the same name), comprehensions nest, and they may appear in any expression position: `[x * x for x in [1, 2, 3] if x > 1]` is `[4, 9]`. The iterable is evaluated once.
+
+**Safe navigation and coalescing.** `recv?.name`, `recv?.[index]`, and `recv?.method(args)` evaluate to `null` when `recv` is `null`, without evaluating the access or the arguments; chained `?.` propagates `null` (so `a?.b?.c` is safe throughout). On a non-null receiver they behave exactly like `.`/`[]`/calls — a missing property on a non-null receiver is still an error. `a ?? b` evaluates to `a` when `a` is not `null` (which means `0`, `""`, and `false` pass through untouched), and to `b` otherwise; `b` is evaluated only when needed. `??` binds looser than `||` and tighter than the ternary conditional.
+
+**String indexing.** `s[i]` yields the one-character string at position `i`, bounds- and type-checked with catchable errors. Strings are immutable: indexed assignment is not permitted.
+
+**Template literals.** Backtick strings interpolate `${expression}` parts; each part is converted with the same formatting as `to_string`, and the result is always a string (even for a lone interpolation). `\${` escapes a literal `${`.
 
 ---
 
@@ -197,6 +211,9 @@ The type system distinguishes logical types, though implementation representatio
 - **Class**: User-defined type containing fields and methods.
 - **Interface**: Abstract definition of behavior (method signatures).
 - **Instance**: Concrete instance of a Class.
+- **Enum**: A named set of integer constants (`enum Color { Red, Green = 10, Blue }`). Members are static constants on a synthesized class; auto values start at 0 and increment by 1; an explicit integer literal (negative values allowed, e.g. `None = -1` or `-(5)`) sets that member's value and resumes auto-numbering at value+1. Members compose as ordinary integers.
+- **Actor**: A class-like construct (`actor Counter { receive GetCount { ... } }`) whose messages are delivered **synchronously** in the sender's thread: `counter ! Ping` invokes the matching `receive` handler immediately; `counter ? GetCount` additionally returns the handler's value. Unhandled messages raise a catchable runtime exception. There is no fiber/scheduler: `spawn expr` is a prefix that evaluates `expr`, which is how the documented `let c = spawn Counter();` starts an actor (construction is immediate).
+- **Channel**: A capacity-bounded buffered queue (`let ch = Channel(2); ch ! 1; let v = ch ? ignored;`). Send/receive are synchronous; sending to a full open channel or receiving from an empty open channel raises a catchable error; after `chan_close(ch)`, buffered values remain receivable, then receives fail. `len(ch)`/`chan_len(ch)` report the buffered count.
 
 ### 5.4. Type Inference
 The compiler infers types for variables initialized at declaration.
@@ -205,6 +222,11 @@ let x = 10; // Inferred as int
 let y = x;  // Inferred as int
 ```
 Function parameters defaulting to `any` if not annotated in the current grammar, though strict mode requires explicit types.
+
+---
+
+### 5.5. Pattern Matching
+`match` desugars to `switch` (value equality, no fallthrough). Arms use `case <pattern> => <statement>`, or a bare `<pattern> => <statement>`; `_` matches anything (default); patterns are ordinary expressions; arm bodies are ordinary statements. Binder patterns (`case Result.Ok(v) =>`) and match-as-expression are not supported — use `switch` with a variable, or `if` chains.
 
 ---
 

@@ -255,3 +255,42 @@ class StringUtils {
         return split(trim(to_string(s)), " ");
     }
 }
+
+// Amortized string building: repeated `s = s + chunk` in a loop
+// copies the whole accumulated string every step (O(n^2));
+// StringBuilder appends into a growable native buffer and
+// materializes the string once (see sb_* natives).
+class StringBuilder {
+    init() {
+        this.handle = sb_new();
+    }
+
+    func append(value) {
+        sb_append(this.handle, value);
+        return this;
+    }
+
+    func appendChar(ch) {
+        sb_append_char(this.handle, ch);
+        return this;
+    }
+
+    func appendLine(value) {
+        sb_append(this.handle, value);
+        sb_append(this.handle, "\n");
+        return this;
+    }
+
+    func toString() {
+        return sb_to_string(this.handle);
+    }
+
+    func len() {
+        return sb_len(this.handle);
+    }
+
+    func clear() {
+        sb_clear(this.handle);
+        return this;
+    }
+}

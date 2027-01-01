@@ -1,0 +1,42 @@
+// Regression tests for the HTTP client in std.lib.net.
+//
+// Expects the loopback fixture tests/integration/http_echo_server.py
+// to be serving on 127.0.0.1:PORT where PORT is passed as this
+// program's first argument (tests/run_all_tests.sh starts the
+// fixture, captures its ephemeral port, and passes it here).
+//
+// The fixture answers GET with a chunked 200 ("chunked-hello")
+// and POST with a 201 echo of the request body.
+
+use std.lib.net;
+use std.lib.sys;
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+let args = Sys.argv();
+if (len(args) < 3) {
+    // No fixture port: fail loudly (nonzero) instead of skipping
+    // silently, so no harness can record a false pass. The shell
+    // runner (tests/run_all_tests.sh) provisions the fixture;
+    // this test is deliberately not registered with plain CTest.
+    print("SKIP: usage: prox test_net_http.prox <port> (needs http_echo_server.py fixture; see tests/run_all_tests.sh)");
+    exit(2);
+}
+let base = "http://127.0.0.1:" + to_string(args[2]) + "/";
+
+let getRes = Net.get(base + "data");
+assertEq(getRes["status"], 200, "GET returns the fixture's 200 status");
+assertEq(getRes["body"], "chunked-hello", "GET decodes chunked transfer encoding");
+
+let postRes = Net.post(base + "submit", "post-body-42");
+assertEq(postRes["status"], 201, "POST returns the fixture's 201 status");
+assertEq(postRes["body"], "post-body-42", "POST echoes the request body");
+
+print("ALL NET HTTP TESTS PASSED");

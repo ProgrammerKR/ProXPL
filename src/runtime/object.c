@@ -21,7 +21,9 @@ extern VM vm;
   (type *)allocateObject(sizeof(type), objectType)
 
 static Obj *allocateObject(size_t size, ObjType type) {
-  Obj *object = (Obj *)reallocate(NULL, 0, size);
+  // Ownership (issue #39): convenience constructors link objects
+  // into the global VM's list; see gc.h for the full rules.
+  Obj *object = (Obj *)reallocate(&vm, NULL, 0, size);
   object->type = type;
   object->isMarked = false; // Initialize to prevent garbage values
   object->next = vm.objects;
@@ -49,12 +51,17 @@ ObjNative *newNative(NativeFn function) {
   return native;
 }
 
-ObjForeign *newForeign(ObjString* name, void* library, void* function) {
+ObjForeign *newForeign(ObjString* name, void* library, void* function, void (*finalizer)(void*)) {
   ObjForeign *foreign = ALLOCATE_OBJ(ObjForeign, OBJ_FOREIGN);
   foreign->name = name;
   foreign->library = library;
   foreign->function = function;
-  foreign->finalizer = NULL;
+  // `function` (callable target, e.g. FFI) and `finalizer`
+  // (payload destructor run by the GC on collection/shutdown)
+  // are independent slots. They were previously conflated:
+  // the destructor was stored as the callable and `finalizer`
+  // forced to NULL, so net/builder payloads were never freed.
+  foreign->finalizer = finalizer;
   return foreign;
 }
 
@@ -72,10 +79,21 @@ static ObjString *allocateString(char *chars, int length, uint32_t hash) {
   memcpy(string->chars, chars, length);
   string->chars[length] = '\0';
   
-  // Intern the string
-  push(&vm, OBJ_VAL(string)); // Protect from GC during tableSet
+  // Intern the string. Protect from GC during tableSet with a
+  // stack push -- but at a FULL stack push() would overflow into
+  // runtimeError (whose own string copy would recurse here).
+  // Guarantee the slot by temporarily dropping the top value.
+  bool droppedTop = false;
+  if (vm.stackTop >= vm.stack + STACK_MAX) {
+      vm.stackTop--;
+      droppedTop = true;
+  }
+  push(&vm, OBJ_VAL(string));
   tableSet(&vm.strings, string, NIL_VAL);
   pop(&vm);
+  if (droppedTop) {
+      vm.stackTop++;
+  }
   
   return string;
 }
@@ -94,14 +112,14 @@ ObjString *takeString(char *chars, int length) {
   
   ObjString *interned = tableFindString(&vm.strings, chars, length, hash);
   if (interned != NULL) {
-      FREE_ARRAY(char, chars, length + 1);
+      FREE_ARRAY(&vm, char, chars, length + 1);
       return interned;
   }
 
   // With Flexible Array Member, we cannot "take" the pointer. We must copy.
   // allocateString copies 'chars', so we must free the original 'chars' now.
   ObjString* string = allocateString(chars, length, hash);
-  FREE_ARRAY(char, chars, length + 1);
+  FREE_ARRAY(&vm, char, chars, length + 1);
   return string;
 }
 
@@ -244,7 +262,7 @@ ObjClosure *newClosure(ObjFunction *function) {
     extern VM vm;
     push(&vm, OBJ_VAL(closure));
 
-    ObjUpvalue **upvalues = ALLOCATE(ObjUpvalue*, function->upvalueCount);
+    ObjUpvalue **upvalues = ALLOCATE(&vm, ObjUpvalue*, function->upvalueCount);
     for (int i = 0; i < function->upvalueCount; i++) {
       upvalues[i] = NULL;
     }
@@ -320,7 +338,7 @@ ObjTensor *newTensor(int dimCount, int *dims, double *data) {
     push(&vm, OBJ_VAL(tensor));
 
     if (dimCount > 0 && dims != NULL) {
-        tensor->dims = ALLOCATE(int, dimCount);
+        tensor->dims = ALLOCATE(&vm, int, dimCount);
         memcpy(tensor->dims, dims, sizeof(int) * (size_t)dimCount);
 
         long long total = 1;
@@ -339,7 +357,7 @@ ObjTensor *newTensor(int dimCount, int *dims, double *data) {
         tensor->size = (int)total;
 
         if (tensor->size > 0) {
-            tensor->data = ALLOCATE(double, tensor->size);
+            tensor->data = ALLOCATE(&vm, double, tensor->size);
             if (data != NULL) {
                 memcpy(tensor->data, data, sizeof(double) * (size_t)tensor->size);
             } else {
@@ -376,24 +394,26 @@ ObjIntent *newIntent(ObjString *name, int paramCount) {
   return intent;
 }
 
-void intentAddResolver(ObjIntent* intent, ObjClosure* resolver) {
+void intentAddResolver(ObjIntent* intent, ObjResolver* resolver) {
   if (intent->resolverCapacity < intent->resolverCount + 1) {
     int oldCapacity = intent->resolverCapacity;
     intent->resolverCapacity = GROW_CAPACITY(oldCapacity);
     push(&vm, OBJ_VAL(intent));
     push(&vm, OBJ_VAL(resolver));
-    intent->resolvers = GROW_ARRAY(ObjClosure*, intent->resolvers, oldCapacity, intent->resolverCapacity);
+    intent->resolvers = GROW_ARRAY(&vm, ObjResolver*, intent->resolvers, oldCapacity, intent->resolverCapacity);
     pop(&vm);
     pop(&vm);
   }
   intent->resolvers[intent->resolverCount++] = resolver;
 }
 
-ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler) {
+ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler, ResolverPattern *patterns, int patternCount) {
   ObjResolver *resolver = ALLOCATE_OBJ(ObjResolver, OBJ_RESOLVER);
   resolver->name = name;
   resolver->targetIntentId = targetIntentId;
   resolver->handler = handler;
+  resolver->patterns = patterns;
+  resolver->patternCount = patternCount;
   return resolver;
 }
 
@@ -422,7 +442,7 @@ ObjChannel *newChannel(int capacity) {
   channel->waitingSenders = NULL;
   if (capacity > 0) {
       push(&vm, OBJ_VAL(channel));
-      channel->buffer = ALLOCATE(Value, capacity);
+      channel->buffer = ALLOCATE(&vm, Value, capacity);
       for (int i = 0; i < capacity; i++) channel->buffer[i] = NULL_VAL;
       pop(&vm);
   }

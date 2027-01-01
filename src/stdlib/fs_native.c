@@ -239,7 +239,7 @@ static Value fs_listdir(int argCount, Value* args) {
                  if (list->capacity < list->count + 1) {
                      int oldCapacity = list->capacity;
                      list->capacity = GROW_CAPACITY(oldCapacity);
-                     list->items = GROW_ARRAY(Value, list->items, oldCapacity, list->capacity);
+                     list->items = GROW_ARRAY(&vm, Value, list->items, oldCapacity, list->capacity);
                  }
                  list->items[list->count++] = OBJ_VAL(str);
                  pop(&vm);
@@ -259,7 +259,7 @@ static Value fs_listdir(int argCount, Value* args) {
                  if (list->capacity < list->count + 1) {
                      int oldCapacity = list->capacity;
                      list->capacity = GROW_CAPACITY(oldCapacity);
-                     list->items = GROW_ARRAY(Value, list->items, oldCapacity, list->capacity);
+                     list->items = GROW_ARRAY(&vm, Value, list->items, oldCapacity, list->capacity);
                  }
                  list->items[list->count++] = OBJ_VAL(str);
                  pop(&vm);

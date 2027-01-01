@@ -150,7 +150,7 @@ static Value json_parse_value(JsonParser* jp) {
             if (list->capacity < list->count + 1) {
                 int old = list->capacity;
                 list->capacity = GROW_CAPACITY(old);
-                list->items = GROW_ARRAY(Value, list->items, old, list->capacity);
+                list->items = GROW_ARRAY(&vm, Value, list->items, old, list->capacity);
             }
             list->items[list->count++] = elem;
             pop(&vm);
@@ -233,6 +233,8 @@ static bool jbuf_append(JsonBuf* jb, const char* s, size_t n) {
     return true;
 }
 
+static bool json_write_tensor(JsonBuf* jb, ObjTensor* t, int dim, int offset, int depth);
+
 static bool json_write_value(JsonBuf* jb, Value v, int depth) {
     if (depth > 64) return jbuf_append(jb, "null", 4);
     if (IS_NULL(v) || IS_NIL(v)) return jbuf_append(jb, "null", 4);
@@ -295,16 +297,51 @@ static bool json_write_value(JsonBuf* jb, Value v, int depth) {
         }
         return jbuf_append(jb, "}", 1);
     }
+    if (IS_TENSOR(v)) {
+        ObjTensor* tensor = AS_TENSOR(v);
+        return json_write_tensor(jb, tensor, 0, 0, depth);
+    }
     return jbuf_append(jb, "\"[Object]\"", 10);
 }
 
-// parse(str) -> Value (Map/List/Primitive) or Nil on invalid JSON
-static Value native_json_parse(int argCount, Value* args) {
-    if (argCount < 1 || !IS_STRING(args[0])) return NIL_VAL;
-    ObjString* src = AS_STRING(args[0]);
+// Shape-aware tensor writer: dims nest as JSON arrays; elements go
+// through json_write_value so number formatting (and non-finite ->
+// null) matches scalar serialization exactly.
+static bool json_write_tensor(JsonBuf* jb, ObjTensor* t, int dim, int offset, int depth) {
+    if (t == NULL || t->data == NULL || t->size <= 0) {
+        return jbuf_append(jb, "null", 4);
+    }
+    if (dim >= t->dimCount) {
+        if (offset < 0 || offset >= t->size) return jbuf_append(jb, "null", 4);
+        return json_write_value(jb, NUMBER_VAL(t->data[offset]), depth + 1);
+    }
+    int d = t->dims[dim];
+    if (d < 0) d = 0;
+    int stride = 1;
+    for (int k = dim + 1; k < t->dimCount; k++) {
+        int dd = t->dims[k];
+        stride *= (dd < 0 ? 0 : dd);
+    }
+    if (!jbuf_append(jb, "[", 1)) return false;
+    for (int i = 0; i < d; i++) {
+        if (i > 0 && !jbuf_append(jb, ",", 1)) return false;
+        if (!json_write_tensor(jb, t, dim + 1, offset + i * stride, depth)) return false;
+    }
+    return jbuf_append(jb, "]", 1);
+}
+
+// Shared JSON engine entry points (declared in encoding_native.c
+// via extern, matching the stdlib_core.c convention). Other
+// natives must reuse these instead of duplicating parse/write
+// logic — the encoding module's previous stub ("{}"/null) is
+// exactly the divergence this prevents.
+
+// parse(text) -> Value (Map/List/Primitive) or Nil on invalid JSON
+Value prox_json_parse_text(const char* text, int length) {
+    if (text == NULL || length < 0) return NIL_VAL;
     JsonParser jp;
-    jp.p = src->chars;
-    jp.end = src->chars + src->length;
+    jp.p = text;
+    jp.end = text + length;
     jp.depth = 0;
     jp.error = false;
     Value res = json_parse_value(&jp);
@@ -313,17 +350,27 @@ static Value native_json_parse(int argCount, Value* args) {
     return res;
 }
 
-// stringify(val) -> String
-static Value native_json_stringify(int argCount, Value* args) {
-    if (argCount < 1) return OBJ_VAL(copyString("", 0));
+// stringify(val) -> String Value, or Nil if serialization fails
+Value prox_json_stringify_value(Value v) {
     JsonBuf jb = {NULL, 0, 0};
-    if (!json_write_value(&jb, args[0], 0) || !jb.data) {
+    if (!json_write_value(&jb, v, 0) || !jb.data) {
         free(jb.data);
         return NIL_VAL;
     }
     ObjString* res = copyString(jb.data, (int)jb.len);
     free(jb.data);
     return OBJ_VAL(res);
+}
+
+static Value native_json_parse(int argCount, Value* args) {
+    if (argCount < 1 || !IS_STRING(args[0])) return NIL_VAL;
+    ObjString* src = AS_STRING(args[0]);
+    return prox_json_parse_text(src->chars, src->length);
+}
+
+static Value native_json_stringify(int argCount, Value* args) {
+    if (argCount < 1) return OBJ_VAL(copyString("", 0));
+    return prox_json_stringify_value(args[0]);
 }
 
 ObjModule* create_std_json_module() {

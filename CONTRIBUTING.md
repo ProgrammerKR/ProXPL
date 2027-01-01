@@ -93,7 +93,7 @@ Found a bug? Please help us fix it!
 
 **Example Bug Report:**
 ```markdown
-**ProXPL Version**: 1.6.5
+**ProXPL Version**: 1.7.0
 **OS**: Windows 10 (64-bit)
 **Description**: Crash when dividing by zero in function
 

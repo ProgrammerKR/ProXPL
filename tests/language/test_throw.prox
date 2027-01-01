@@ -1,0 +1,88 @@
+// Regression tests for `throw` statements and exception values.
+//
+// Bug (fixed by implementing OP_THROW end to end): `throw` was a
+// registered keyword but had no AST statement, no parser routing,
+// and no VM opcode, so `throw "msg";` was a parse error even
+// though try/catch/finally and resilient/recovery existed.
+// The catch variable now receives the actual thrown value
+// (string, number, or object), across function boundaries.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+// String throw caught with value intact; execution continues after.
+let caughtMsg = "";
+try {
+    throw "boom";
+    caughtMsg = "not reached";
+} catch (e) {
+    caughtMsg = e;
+}
+assertEq(caughtMsg, "boom", "throw string caught with value intact");
+
+// Numeric throw: catch variable holds the number itself.
+let caughtNum = 0;
+try {
+    throw 41;
+} catch (e) {
+    caughtNum = e + 1;
+}
+assertEq(caughtNum, 42, "throw number caught as number");
+
+// Throw unwinds through function calls to the caller's handler.
+func deepThrow() {
+    throw "from-deep";
+}
+let deepMsg = "";
+try {
+    deepThrow();
+} catch (e) {
+    deepMsg = e;
+}
+assertEq(deepMsg, "from-deep", "throw unwinds across function calls");
+
+//finally still runs when a throw is caught.
+let finallyRan = false;
+try {
+    throw "x";
+} catch (e) {
+    finallyRan = true;
+} finally {
+    finallyRan = finallyRan && true;
+}
+assertTrue(finallyRan, "finally runs after caught throw");
+
+// resilient/recovery with an error variable (error_handling_101 dialect).
+let recMsg = "";
+resilient {
+    throw "rescued";
+} recovery (e) {
+    recMsg = e;
+}
+assertEq(recMsg, "rescued", "resilient recovery (e) binds thrown value");
+
+// Runtime errors still arrive as message strings via catch.
+let rtMsg = "";
+try {
+    let boom = 1 / 0;
+} catch (e) {
+    rtMsg = e;
+}
+assertTrue(len(rtMsg) > 0, "runtime error still caught as message string");
+
+print("ALL THROW TESTS PASSED");

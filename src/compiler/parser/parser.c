@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+// AST allocation is GC-accounted to the global VM (see gc.h ownership rules).
+extern VM vm;
+
 // Forward declarations of parsing functions
 static Stmt *declaration(Parser *p);
 static Stmt *statement(Parser *p);
@@ -28,6 +31,8 @@ static Stmt *contextDecl(Parser *p);
 static Stmt *layerDecl(Parser *p);
 static Stmt *actorDecl(Parser *p);
 static Stmt *receiveStmt(Parser *p);
+static Stmt *enumDecl(Parser *p);
+static Stmt *matchStmt(Parser *p);
 
 static Stmt *policyDecl(Parser *p);
 static Stmt *nodeDecl(Parser *p); // Forward
@@ -54,6 +59,7 @@ static Stmt *whileStmt(Parser *p);
 static Stmt *switchStmt(Parser *p);
 static Stmt *tryStmt(Parser *p);
 static Stmt *returnStmt(Parser *p);
+static Stmt *throwStmt(Parser *p);
 static Stmt *breakStmt(Parser *p);
 static Stmt *continueStmt(Parser *p);
 static Stmt *printStmt(Parser *p);
@@ -64,6 +70,7 @@ static Expr *expression(Parser *p);
 static Expr *assignment(Parser *p);
 static Expr *actorMessaging(Parser *p);
 static Expr *ternary(Parser *p);
+static Expr *coalesce(Parser *p);
 static Expr *orExpr(Parser *p);
 static Expr *andExpr(Parser *p);
 static Expr *bitwiseOr(Parser *p);
@@ -104,6 +111,24 @@ void initParser(Parser *parser, Token *tokens, int count, const char *source) {
   parser->hadError = false;
   parser->uiEnabled = false;
   parser->source = source;
+  parser->depth = 0;
+}
+
+// Maximum recursive-descent depth (nested groups, unary chains,
+// ** chains, blocks). Deeper input is a clean parse error:
+// "Too much nesting". Generous for real programs (this parser
+// spends a few hundred bytes of C stack per level, so at 1000
+// levels we stay far inside any normal stack) while refusing
+// the adversarial 100k-nesting inputs that segfaulted before.
+#define MAX_PARSE_DEPTH 1000
+
+static bool enterDepth(Parser *p) {
+  if (p->depth >= MAX_PARSE_DEPTH) {
+    parserError(p, "Too much nesting.");
+    return false;
+  }
+  p->depth++;
+  return true;
 }
 
 static void printErrorContext(const char* source, int line, int column) {
@@ -201,9 +226,37 @@ static Token advance(Parser *p) {
   return previous(p);
 }
 
+// UI tag tokens (P, H1, Button, ...) double as ordinary
+// identifiers outside UI declarations: the scanner emits
+// TOKEN_UI_P for a bare `P` in every file, so a class or
+// variable named `P` must not be rejected for that alone.
+static bool isNameTokenType(PxTokenType type) {
+  switch (type) {
+    case TOKEN_IDENTIFIER:
+    case TOKEN_UI_APP: case TOKEN_UI_WINDOW: case TOKEN_UI_CONTAINER:
+    case TOKEN_UI_BUTTON: case TOKEN_UI_TEXT: case TOKEN_UI_INPUT:
+    case TOKEN_UI_IMAGE: case TOKEN_UI_LINK: case TOKEN_UI_LIST:
+    case TOKEN_UI_ITEM: case TOKEN_UI_NAV: case TOKEN_UI_HEADER:
+    case TOKEN_UI_FOOTER: case TOKEN_UI_H1: case TOKEN_UI_H2:
+    case TOKEN_UI_H3: case TOKEN_UI_P: case TOKEN_UI_MAIN:
+    case TOKEN_UI_ASIDE: case TOKEN_UI_SECTION: case TOKEN_UI_TABLE:
+    case TOKEN_UI_THEAD: case TOKEN_UI_TBODY: case TOKEN_UI_TR:
+    case TOKEN_UI_TH: case TOKEN_UI_TD: case TOKEN_UI_VIDEO:
+    case TOKEN_UI_AUDIO: case TOKEN_UI_CANVAS: case TOKEN_UI_PRE:
+    case TOKEN_UI_CODE: case TOKEN_UI_ICON: case TOKEN_UI_FORM:
+    case TOKEN_UI_LABEL: case TOKEN_UI_SELECT: case TOKEN_UI_OPTION:
+    case TOKEN_UI_STATE: case TOKEN_UI_ACTION: case TOKEN_UI_STYLE:
+      return true;
+    default:
+      return false;
+  }
+}
+
 static bool check(Parser *p, PxTokenType type) {
   if (isAtEnd(p))
     return false;
+  if (type == TOKEN_IDENTIFIER && !p->uiEnabled && isNameTokenType(peek(p).type))
+    return true;
   return peek(p).type == type;
 }
 
@@ -225,8 +278,17 @@ static bool match(Parser *p, int count, ...) {
 }
 
 static Token consume(Parser *p, PxTokenType type, const char *message) {
-  if (check(p, type))
-    return advance(p);
+  if (check(p, type)) {
+    Token token = advance(p);
+    if (type == TOKEN_IDENTIFIER && token.type != TOKEN_IDENTIFIER) {
+      /* UI tag consumed as a name: normalize its type in the
+         token stream so all downstream name handling sees a
+         plain identifier. */
+      if (p->current > 0) p->tokens[p->current - 1].type = TOKEN_IDENTIFIER;
+      token.type = TOKEN_IDENTIFIER;
+    }
+    return token;
+  }
   parserError(p, message);
   return peek(p); // Return current token on error
 }
@@ -255,6 +317,7 @@ static bool isTensorCandidate(ExprList *elements) {
     
     for (int i = 0; i < elements->count; i++) {
         Expr *elem = elements->items[i];
+        if (!elem) return false;
         if (elem->type == EXPR_LITERAL && IS_NUMBER(elem->as.literal.value)) {
             allLists = false;
         } else if (elem->type == EXPR_LIST) {
@@ -361,6 +424,10 @@ StmtList *parse(Parser *parser) {
     int prevCurrent = parser->current;
     Stmt *decl = declaration(parser);
     if (parser->panicMode) {
+      // Error recovery: drop the partial declaration, but free it
+      // first — discarding it unfreed leaked ~130-230 bytes per
+      // malformed file (backlog #3).
+      freeStmt(decl);
       synchronize(parser);
     } else if (decl) {
       appendStmt(statements, decl);
@@ -473,6 +540,8 @@ static Stmt *declaration(Parser *p) {
     return varDecl(p);
   if (match(p, 1, TOKEN_ACTOR))
     return actorDecl(p);
+  if (match(p, 1, TOKEN_ENUM))
+    return enumDecl(p);
   if (match(p, 1, TOKEN_TYPE_KW))
     return typeAliasDecl(p);
   if (match(p, 1, TOKEN_INTENT))
@@ -507,6 +576,19 @@ static Stmt *declaration(Parser *p) {
   }
 
   return statement(p);
+}
+
+// Map a type annotation name to a TypeKind (issue #40). Unknown names
+// keep TYPE_UNKNOWN with the name retained: structural type equality
+// compares such annotation-only types by name.
+static TypeKind annotationTypeKind(const char* name) {
+    if (!name) return TYPE_UNKNOWN;
+    if (strcmp(name, "int") == 0) return TYPE_INT;
+    if (strcmp(name, "float") == 0) return TYPE_FLOAT;
+    if (strcmp(name, "string") == 0) return TYPE_STRING;
+    if (strcmp(name, "bool") == 0) return TYPE_BOOL;
+    if (strcmp(name, "void") == 0) return TYPE_VOID;
+    return TYPE_UNKNOWN;
 }
 
 static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isAbstract, Expr *contextCondition) {
@@ -559,20 +641,29 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
   consume(p, TOKEN_LEFT_PAREN, "Expect '(' after operator symbol.");
 
   StringList *params = createStringList();
+  StringList *paramTypes = createStringList();
   if (!check(p, TOKEN_RIGHT_PAREN)) {
     do {
       Token param = consume(p, TOKEN_IDENTIFIER, "Expect parameter name.");
       char *paramName = tokenToString(param);
       appendString(params, paramName);
       free(paramName);
-      if (match(p, 1, TOKEN_COLON)) {
-        if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
-          advance(p);
-          if (match(p, 1, TOKEN_LESS)) {
-            while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
-            match(p, 1, TOKEN_GREATER);
+      // Record the annotation name in the parallel paramTypes list
+      // ("" when unannotated) instead of discarding it, so the type
+      // checker builds the real signature (issue #40 follow-up).
+      {
+        char *ptype = NULL;
+        if (match(p, 1, TOKEN_COLON)) {
+          if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
+            ptype = tokenToString(advance(p));
+            if (match(p, 1, TOKEN_LESS)) {
+              while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
+              match(p, 1, TOKEN_GREATER);
+            }
           }
         }
+        appendString(paramTypes, ptype ? ptype : "");
+        free(ptype);
       }
     } while (match(p, 1, TOKEN_COMMA));
   }
@@ -582,9 +673,10 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
     strcpy(opName, "operator-unary");
   }
 
-  if (match(p, 1, TOKEN_COLON)) {
+  char* opReturnName = NULL;
+  if (match(p, 1, TOKEN_COLON) || match(p, 1, TOKEN_ARROW)) {
     if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
-      advance(p);
+      opReturnName = tokenToString(advance(p));
       if (match(p, 1, TOKEN_LESS)) {
         while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
         match(p, 1, TOKEN_GREATER);
@@ -600,7 +692,15 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
     body = block(p);
   }
 
-  return createFuncDeclStmt(opName, params, body, false, access, isStatic, isAbstract, contextCondition, NULL, NULL, line, 0);
+  {
+    Stmt *stmt = createFuncDeclStmt(opName, params, body, false, access, isStatic, isAbstract, contextCondition, NULL, NULL, line, 0);
+    stmt->as.func_decl.paramTypes = paramTypes;
+    if (opReturnName) {
+      stmt->as.func_decl.returnType.name = opReturnName;
+      stmt->as.func_decl.returnType.kind = annotationTypeKind(opReturnName);
+    }
+    return stmt;
+  }
 }
 
 static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel access, bool isStatic, bool isAbstract, Expr *contextCondition) {
@@ -640,29 +740,45 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
   consume(p, TOKEN_LEFT_PAREN, "Expect '(' after name.");
 
   StringList *params = createStringList();
+  StringList *paramTypes = createStringList();
   if (!check(p, TOKEN_RIGHT_PAREN)) {
     do {
       Token param = consume(p, TOKEN_IDENTIFIER, "Expect parameter name.");
       char *paramName = tokenToString(param);
       appendString(params, paramName);
       free(paramName);
-      if (match(p, 1, TOKEN_COLON)) {
-        if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
-          advance(p);
-          if (match(p, 1, TOKEN_LESS)) {
-            while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
-            match(p, 1, TOKEN_GREATER);
+      // Record the annotation name in the parallel paramTypes list
+      // ("" when unannotated) instead of discarding it, so the type
+      // checker builds the real signature (issue #40 follow-up).
+      {
+        char *ptype = NULL;
+        if (match(p, 1, TOKEN_COLON)) {
+          if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
+            ptype = tokenToString(advance(p));
+            if (match(p, 1, TOKEN_LESS)) {
+              while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
+              match(p, 1, TOKEN_GREATER);
+            }
           }
         }
+        appendString(paramTypes, ptype ? ptype : "");
+        free(ptype);
       }
     } while (match(p, 1, TOKEN_COMMA));
   }
 
   consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after parameters.");
 
-  if (match(p, 1, TOKEN_COLON)) {
+  // Capture the optional return-type annotation instead of discarding
+  // it (issue #40): the type checker builds the function's signature
+  // from stmt->as.func_decl.returnType for structural checking.
+  char* funcReturnName = NULL;
+  // Accept both spellings: `func f(): int` and `func f() -> int`.
+  // The `receive` syntax already accepts both, and std/lib files
+  // (db.prox, encoding.prox) were written with `->`.
+  if (match(p, 1, TOKEN_COLON) || match(p, 1, TOKEN_ARROW)) {
     if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
-      advance(p);
+      funcReturnName = tokenToString(advance(p));
       if (match(p, 1, TOKEN_LESS)) {
         while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
         match(p, 1, TOKEN_GREATER);
@@ -680,6 +796,12 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
   }
 
   Stmt *stmt = createFuncDeclStmt(name, params, body, isAsync, access, isStatic, isAbstract, contextCondition, genericParams, genericBounds, nameToken.line, 0);
+  stmt->as.func_decl.paramTypes = paramTypes;
+  if (funcReturnName) {
+      // Ownership transfers to the AST node (freed by freeStmt).
+      stmt->as.func_decl.returnType.name = funcReturnName;
+      stmt->as.func_decl.returnType.kind = annotationTypeKind(funcReturnName);
+  }
   free(name);
   return stmt;
 }
@@ -800,8 +922,12 @@ static Stmt *classDecl(Parser *p) {
     
     match(p, 1, TOKEN_FUNC); // optional func keyword
     Stmt *method = funcDecl(p, "method", isAsync, access, isStatic, isAbstract, contextCondition);
-    if (method) appendStmt(methods, method);
+    // Append only on success: in panic mode the node is freed
+    // below, and appending first would double-free it when the
+    // methods list is freed (ownership: appended == owned by list).
+    if (method && !p->panicMode) appendStmt(methods, method);
     if (p->panicMode) {
+      freeStmt(method);
       p->panicMode = false;
       while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p) &&
              !check(p, TOKEN_FUNC) && !check(p, TOKEN_STATIC) &&
@@ -841,8 +967,8 @@ static Stmt *interfaceDecl(Parser *p) {
         
         // Pass isAbstract = true to allow semicolon body
         Stmt *method = funcDecl(p, "method", isAsync, ACCESS_PUBLIC, false, true, NULL);
-        if (method) appendStmt(methods, method);
-        if (p->panicMode) synchronize(p);
+        if (method && !p->panicMode) appendStmt(methods, method);
+        if (p->panicMode) { freeStmt(method); synchronize(p); }
         if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) advance(p);
     }
     
@@ -875,8 +1001,8 @@ static Stmt *traitDecl(Parser *p) {
         // if (isAbstract && match(TOKEN_SEMICOLON)) { ... } else { consume(TOKEN_LEFT_BRACE); body = block(); }
         // So passing `true` for isAbstract perfectly allows BOTH abstract and concrete methods!
         Stmt *method = funcDecl(p, "method", isAsync, ACCESS_PUBLIC, false, true, NULL);
-        if (method) appendStmt(methods, method);
-        if (p->panicMode) synchronize(p);
+        if (method && !p->panicMode) appendStmt(methods, method);
+        if (p->panicMode) { freeStmt(method); synchronize(p); }
         if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) advance(p);
     }
     
@@ -946,6 +1072,143 @@ static Stmt *actorDecl(Parser *p) {
     Stmt *stmt = createActorDeclStmt(name, fields, receives, nameToken.line, 0);
     free(name);
     return stmt;
+}
+
+// enum Name { A, B = 10, C } desugars to
+//   class Name { static const A = 0; static const B = 10; ... }
+// so members read as Name.A (statics already work on classes)
+// and compare/switch as plain integers. Members without an
+// explicit value auto-increment from the last assigned value.
+// If `expr` is an integer literal, optionally negated and/or
+// parenthesized (e.g. `-5`, `-(5)`, `--5`), store its value
+// and return true. Used to resume enum auto-numbering after
+// an explicit member value.
+static bool enumLiteralInt(Expr *expr, long long *out) {
+    if (expr == NULL) return false;
+    if (expr->type == EXPR_GROUPING) {
+        return enumLiteralInt(expr->as.grouping.expression, out);
+    }
+    if (expr->type == EXPR_LITERAL && IS_NUMBER(expr->as.literal.value)) {
+        *out = (long long)AS_NUMBER(expr->as.literal.value);
+        return true;
+    }
+    if (expr->type == EXPR_UNARY && expr->as.unary.operator != NULL &&
+        strcmp(expr->as.unary.operator, "-") == 0) {
+        long long inner;
+        if (enumLiteralInt(expr->as.unary.right, &inner)) {
+            *out = -inner;
+            return true;
+        }
+    }
+    return false;
+}
+
+static Stmt *enumDecl(Parser *p) {
+    Token nameToken = consume(p, TOKEN_IDENTIFIER, "Expect enum name.");
+    char *name = tokenToString(nameToken);
+    consume(p, TOKEN_LEFT_BRACE, "Expect '{' after enum name.");
+
+    StmtList *fields = createStmtList();
+    long long nextValue = 0;
+    while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        if (!check(p, TOKEN_IDENTIFIER)) {
+            // consume() cannot make progress on a mismatch, so
+            // bail out instead of looping forever (fuzz case).
+            parserError(p, "Expect enum member name.");
+            break;
+        }
+        Token memberToken = consume(p, TOKEN_IDENTIFIER, "Expect enum member name.");
+        char *memberName = tokenToString(memberToken);
+        Expr *value = NULL;
+        if (match(p, 1, TOKEN_EQUAL)) {
+            value = expression(p);
+            long long explicitValue;
+            if (enumLiteralInt(value, &explicitValue)) {
+                nextValue = explicitValue + 1;
+            }
+        } else {
+            value = createLiteralExpr(NUMBER_VAL((double)nextValue), memberToken.line, 0);
+            nextValue++;
+        }
+        Stmt *field = createVarDeclStmt(memberName, value, true, false, 0, memberToken.line, 0);
+        field->as.var_decl.isStatic = true;
+        appendStmt(fields, field);
+        free(memberName);
+        if (check(p, TOKEN_RIGHT_BRACE)) break;
+        consume(p, TOKEN_COMMA, "Expect ',' or '}' in enum declaration.");
+    }
+    consume(p, TOKEN_RIGHT_BRACE, "Expect '}' after enum members.");
+
+    Stmt *stmt = createClassDeclStmt(name, NULL, createStringList(), fields,
+                                     createStringList(), createStringList(),
+                                     nameToken.line, 0);
+    free(name);
+    return stmt;
+}
+
+// match (subject) { case Pattern => body ... _ => body }
+// Statement-position subset of the documented match: patterns
+// are equality expressions (compared with ==, like switch), `_`
+// is the default branch, and bodies are a block or one
+// statement. Desugars to a switch statement (which already
+// breaks after each case). Binding/destructuring patterns
+// (case Result.Ok(v) => ...) are not supported.
+static Stmt *matchStmt(Parser *p) {
+    Token keyword = previous(p);
+    Expr *subject = NULL;
+    if (match(p, 1, TOKEN_LEFT_PAREN)) {
+        subject = expression(p);
+        consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after match subject.");
+    } else {
+        subject = expression(p);
+    }
+    consume(p, TOKEN_LEFT_BRACE, "Expect '{' after match subject.");
+
+    SwitchCaseList *cases = createSwitchCaseList();
+    StmtList *defaultCase = NULL;
+
+    while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        int armStart = p->current;
+        match(p, 1, TOKEN_CASE); // optional, as in the docs example
+
+        bool isWildcard = false;
+        Expr *pattern = NULL;
+        if (check(p, TOKEN_IDENTIFIER)) {
+            Token t = p->tokens[p->current];
+            if (t.length == 1 && t.start[0] == '_') {
+                advance(p);
+                isWildcard = true;
+            }
+        }
+        if (!isWildcard) pattern = ternary(p);
+
+        consume(p, TOKEN_ARROW, "Expect '=>' after match pattern.");
+
+        StmtList *body = NULL;
+        if (match(p, 1, TOKEN_LEFT_BRACE)) {
+            body = block(p);
+        } else {
+            body = createStmtList();
+            appendStmt(body, statement(p));
+        }
+        match(p, 1, TOKEN_COMMA); // optional separator
+
+        if (isWildcard) {
+            if (defaultCase) {
+                parserError(p, "Duplicate '_' branch in match.");
+                freeStmtList(defaultCase);
+                freeStmtList(body);
+            } else {
+                defaultCase = body;
+            }
+        } else {
+            appendSwitchCase(cases, pattern, body);
+        }
+        if (p->current == armStart && !isAtEnd(p)) advance(p); // progress guard
+    }
+    consume(p, TOKEN_RIGHT_BRACE, "Expect '}' after match arms.");
+
+    return createSwitchStmt(subject, cases, defaultCase, keyword.line, 0);
 }
 
 static Stmt *varDecl(Parser *p) {
@@ -1100,12 +1363,27 @@ static Stmt *intentDecl(Parser *p) {
     
     consume(p, TOKEN_LEFT_PAREN, "Expect '('.");
     StringList *params = createStringList();
+    StringList *paramTypes = createStringList();
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
             Token param = consume(p, TOKEN_IDENTIFIER, "Expect parameter name.");
             char *paramStr = tokenToString(param);
             appendString(params, paramStr);
             free(paramStr);
+            // Record the optional `: type` annotation ("" when
+            // unannotated), mirroring funcDecl parameter handling.
+            char *ptype = NULL;
+            if (match(p, 1, TOKEN_COLON)) {
+                if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
+                    ptype = tokenToString(advance(p));
+                    if (match(p, 1, TOKEN_LESS)) {
+                        while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
+                        match(p, 1, TOKEN_GREATER);
+                    }
+                }
+            }
+            appendString(paramTypes, ptype ? ptype : "");
+            free(ptype);
         } while (match(p, 1, TOKEN_COMMA));
     }
     consume(p, TOKEN_RIGHT_PAREN, "Expect ')'.");
@@ -1119,6 +1397,7 @@ static Stmt *intentDecl(Parser *p) {
 
     consume(p, TOKEN_SEMICOLON, "Expect ';'.");
     Stmt *stmt = createIntentDeclStmt(name, params, returnType, nameToken.line, 0);
+    stmt->as.intent_decl.paramTypes = paramTypes;
     free(name);
     return stmt;
 }
@@ -1126,6 +1405,11 @@ static Stmt *intentDecl(Parser *p) {
 static Stmt *resolverDecl(Parser *p) {
     Token nameToken = consume(p, TOKEN_IDENTIFIER, "Expect resolver name.");
     char *name = tokenToString(nameToken);
+
+    // Two spellings: legacy `resolver N matches Intent { }` and
+    // the parenthesized `resolver N(matches Intent(patterns)) { }`
+    // used by the examples.
+    bool grouped = match(p, 1, TOKEN_LEFT_PAREN);
     
     // Check "matches"
     Token matchesTok = consume(p, TOKEN_IDENTIFIER, "Expect 'matches' keyword.");
@@ -1137,11 +1421,52 @@ static Stmt *resolverDecl(Parser *p) {
     
     Token intentTok = consume(p, TOKEN_IDENTIFIER, "Expect target intent name.");
     char *intentName = tokenToString(intentTok);
+
+    // Optional pattern list: `matches Intent(a, "/users", b) { }`.
+    // Identifiers are binders (handler parameters); string/number/
+    // bool/null literals match by value at dispatch. No parens is
+    // the legacy fallthrough form (patternless resolver).
+    ExprList *patterns = NULL;
+    if (match(p, 1, TOKEN_LEFT_PAREN)) {
+        patterns = createExprList();
+        if (!check(p, TOKEN_RIGHT_PAREN)) {
+            do {
+                if (check(p, TOKEN_IDENTIFIER)) {
+                    Token pt = advance(p);
+                    char *pname = tokenToString(pt);
+                    appendExpr(patterns, createVariableExpr(pname, pt.line, 0));
+                    free(pname);
+                } else if (check(p, TOKEN_STRING)) {
+                    Token pt = advance(p);
+                    int slen = pt.length >= 2 ? pt.length - 2 : 0;
+                    appendExpr(patterns, createLiteralExpr(
+                        OBJ_VAL(copyString(pt.start + 1, slen)), pt.line, 0));
+                } else if (check(p, TOKEN_NUMBER)) {
+                    Token pt = advance(p);
+                    appendExpr(patterns, createLiteralExpr(
+                        NUMBER_VAL(strtod(pt.start, NULL)), pt.line, 0));
+                } else if (match(p, 1, TOKEN_TRUE)) {
+                    appendExpr(patterns, createLiteralExpr(BOOL_VAL(true), previous(p).line, 0));
+                } else if (match(p, 1, TOKEN_FALSE)) {
+                    appendExpr(patterns, createLiteralExpr(BOOL_VAL(false), previous(p).line, 0));
+                } else if (match(p, 1, TOKEN_NULL)) {
+                    appendExpr(patterns, createLiteralExpr(NULL_VAL, previous(p).line, 0));
+                } else {
+                    parserError(p, "Expect resolver pattern (binder or literal).");
+                    break;
+                }
+            } while (match(p, 1, TOKEN_COMMA));
+        }
+        consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after resolver patterns.");
+    }
+    if (grouped) {
+        consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after resolver match.");
+    }
     
     consume(p, TOKEN_LEFT_BRACE, "Expect '{'.");
     StmtList *body = block(p); 
     
-    Stmt *stmt = createResolverDeclStmt(name, intentName, body, nameToken.line, 0);
+    Stmt *stmt = createResolverDeclStmt(name, intentName, body, patterns, nameToken.line, 0);
     free(name);
     free(intentName);
     return stmt;
@@ -1158,18 +1483,24 @@ static Stmt *statement(Parser *p) {
     return whileStmt(p);
   if (match(p, 1, TOKEN_SWITCH))
     return switchStmt(p);
+  if (match(p, 1, TOKEN_MATCH))
+    return matchStmt(p);
   if (match(p, 1, TOKEN_RESILIENT))
     return resilientStmt(p);
   if (match(p, 1, TOKEN_TRY))
     return tryStmt(p);
+  if (match(p, 1, TOKEN_THROW))
+    return throwStmt(p);
   if (match(p, 1, TOKEN_RETURN))
     return returnStmt(p);
   if (match(p, 1, TOKEN_BREAK))
     return breakStmt(p);
   if (match(p, 1, TOKEN_CONTINUE))
     return continueStmt(p);
-  if (match(p, 1, TOKEN_RECEIVE))
+  if (match(p, 1, TOKEN_RECEIVE)) {
+    parserError(p, "'receive' blocks are only allowed inside an actor declaration.");
     return receiveStmt(p);
+  }
   if (match(p, 1, TOKEN_PRINT))
     return printStmt(p);
   if (match(p, 1, TOKEN_LEFT_BRACE)) {
@@ -1180,31 +1511,29 @@ static Stmt *statement(Parser *p) {
         return activateStmt(p);
     }
 
-    // UI Declarations
-    if (check(p, TOKEN_UI_APP) || check(p, TOKEN_UI_WINDOW) || 
-        check(p, TOKEN_UI_STATE) || check(p, TOKEN_UI_ACTION) ||
-        check(p, TOKEN_UI_CONTAINER) || check(p, TOKEN_UI_BUTTON) ||
-        check(p, TOKEN_UI_TEXT) || check(p, TOKEN_UI_INPUT) ||
-        check(p, TOKEN_UI_STYLE)) {
-        if (!p->uiEnabled) {
-            parserError(p, "UI components require 'use UI' to be imported.");
-        }
-    }
-    if (match(p, 1, TOKEN_UI_APP)) return uiAppDecl(p);
-    if (match(p, 1, TOKEN_UI_WINDOW)) return uiWindowDecl(p);
-    if (match(p, 1, TOKEN_UI_STATE)) return uiStateDecl(p);
-    if (match(p, 1, TOKEN_UI_ACTION)) return uiActionDecl(p);
+    // UI Declarations. Tag tokens only begin UI declarations in
+    // a file that opted in with `use std.ui;` -- otherwise they
+    // are ordinary identifiers (a class named P, a variable
+    // named Button, ...), handled by the expression path below.
+    if (p->uiEnabled) {
+        if (match(p, 1, TOKEN_UI_APP)) return uiAppDecl(p);
+        if (match(p, 1, TOKEN_UI_WINDOW)) return uiWindowDecl(p);
+        if (match(p, 1, TOKEN_UI_STATE)) return uiStateDecl(p);
+        if (match(p, 1, TOKEN_UI_ACTION)) return uiActionDecl(p);
 
-    // Generic UI Component (fallback for other UI tokens)
-    if (!isUiSoftIdent(p, peek(p).type) &&
-        match(p, 31, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
-              TOKEN_UI_IMAGE, TOKEN_UI_LINK, TOKEN_UI_LIST, TOKEN_UI_ITEM, TOKEN_UI_SECTION,
-              TOKEN_UI_NAV, TOKEN_UI_HEADER, TOKEN_UI_FOOTER, TOKEN_UI_ICON, TOKEN_UI_FORM,
-              TOKEN_UI_LABEL, TOKEN_UI_SELECT, TOKEN_UI_OPTION,
-              TOKEN_UI_TABLE, TOKEN_UI_THEAD, TOKEN_UI_TBODY, TOKEN_UI_TR, TOKEN_UI_TH, TOKEN_UI_TD,
-              TOKEN_UI_VIDEO, TOKEN_UI_AUDIO, TOKEN_UI_CANVAS, TOKEN_UI_PRE, TOKEN_UI_CODE,
-              TOKEN_UI_MAIN, TOKEN_UI_ASIDE)) {
-        return uiComponentDecl(p);
+        // Generic UI Component (fallback for other UI tokens)
+        if (match(p, 35, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
+                  TOKEN_UI_IMAGE, TOKEN_UI_LINK, TOKEN_UI_LIST, TOKEN_UI_ITEM, TOKEN_UI_SECTION,
+                  TOKEN_UI_NAV, TOKEN_UI_HEADER, TOKEN_UI_FOOTER, TOKEN_UI_ICON, TOKEN_UI_FORM,
+                  TOKEN_UI_LABEL, TOKEN_UI_SELECT, TOKEN_UI_OPTION,
+                  TOKEN_UI_TABLE, TOKEN_UI_THEAD, TOKEN_UI_TBODY, TOKEN_UI_TR, TOKEN_UI_TH, TOKEN_UI_TD,
+                  TOKEN_UI_VIDEO, TOKEN_UI_AUDIO, TOKEN_UI_CANVAS, TOKEN_UI_PRE, TOKEN_UI_CODE,
+                  TOKEN_UI_MAIN, TOKEN_UI_ASIDE,
+                  TOKEN_UI_H1, TOKEN_UI_H2, TOKEN_UI_H3, TOKEN_UI_P)) {
+            return uiComponentDecl(p);
+        }
+    } else if (check(p, TOKEN_UI_APP) || check(p, TOKEN_UI_WINDOW)) {
+        parserError(p, "UI components require 'use std.ui' to be imported.");
     }
 
   return exprStmt(p);
@@ -1280,7 +1609,16 @@ static Stmt *switchStmt(Parser *p) {
       StmtList *caseStmts = createStmtList();
       while (!check(p, TOKEN_CASE) && !check(p, TOKEN_DEFAULT) &&
              !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        int prevCurrent = p->current;
         appendStmt(caseStmts, statement(p));
+        // Progress guard (canonical block() idiom): a statement
+        // that fails to consume any token (e.g. primary() error
+        // recovery on `=>`) would otherwise loop forever here.
+        if (p->current == prevCurrent && !check(p, TOKEN_CASE) &&
+            !check(p, TOKEN_DEFAULT) && !check(p, TOKEN_RIGHT_BRACE) &&
+            !isAtEnd(p)) {
+          advance(p);
+        }
       }
 
       appendSwitchCase(cases, caseValue, caseStmts);
@@ -1294,7 +1632,13 @@ static Stmt *switchStmt(Parser *p) {
       defaultCase = createStmtList();
       while (!check(p, TOKEN_CASE) && !check(p, TOKEN_DEFAULT) &&
              !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        int prevCurrent = p->current;
         appendStmt(defaultCase, statement(p));
+        if (p->current == prevCurrent && !check(p, TOKEN_CASE) &&
+            !check(p, TOKEN_DEFAULT) && !check(p, TOKEN_RIGHT_BRACE) &&
+            !isAtEnd(p)) {
+          advance(p);
+        }
       }
     } else {
       parserError(p, "Expect 'case' or 'default' in switch body.");
@@ -1338,6 +1682,14 @@ static Stmt *tryStmt(Parser *p) {
                                   previous(p).line, 0);
   free(catchVar);
   return stmt;
+}
+
+static Stmt *throwStmt(Parser *p) {
+  Token keyword = previous(p);
+  Expr *value = expression(p);
+  consume(p, TOKEN_SEMICOLON, "Expect ';'.");
+
+  return createThrowStmt(value, keyword.line, 0);
 }
 
 static Stmt *returnStmt(Parser *p) {
@@ -1409,12 +1761,14 @@ static Stmt *receiveStmt(Parser *p) {
 }
 
 static StmtList *block(Parser *p) {
+  if (!enterDepth(p)) return createStmtList();
   StmtList *statements = createStmtList();
 
   while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
     int prevCurrent = p->current;
     Stmt *decl = declaration(p);
     if (p->panicMode) {
+      freeStmt(decl);
       synchronize(p);
     } else if (decl) {
       appendStmt(statements, decl);
@@ -1425,6 +1779,7 @@ static StmtList *block(Parser *p) {
   }
 
   consume(p, TOKEN_RIGHT_BRACE, "Expect '}'.");
+  p->depth--;
   return statements;
 }
 
@@ -1441,15 +1796,22 @@ static Stmt *resilientStmt(Parser *p) {
   StmtList *body = block(p);
   
   StmtList *recoveryBody = NULL;
+  char *recoveryVar = NULL;
   if (match(p, 1, TOKEN_RECOVERY)) {
+      // Optional error variable: recovery (e) { ... } binds the
+      // caught exception value, mirroring catch (e) in tryStmt.
+      if (match(p, 1, TOKEN_LEFT_PAREN)) {
+          Token varToken = consume(p, TOKEN_IDENTIFIER, "Expect recovery variable name.");
+          recoveryVar = tokenToString(varToken);
+          consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after recovery variable.");
+      }
       consume(p, TOKEN_LEFT_BRACE, "Expect '{' after 'recovery'.");
       recoveryBody = block(p);
   }
-  
-  // Forward declare createResilientStmt since it's probably missing from the header
-  extern Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, int line, int column);
-  
-  return createResilientStmt(body, NULL, 0, recoveryBody, keyword.line, 0);
+
+  Stmt *stmt = createResilientStmt(body, NULL, 0, recoveryBody, recoveryVar, keyword.line, 0);
+  free(recoveryVar);
+  return stmt;
 }
 
 static Stmt *exprStmt(Parser *p) {
@@ -1486,8 +1848,11 @@ static Expr *cloneSimpleExpr(Expr *expr) {
       return createVariableExpr(expr->as.variable.name, expr->line, expr->column);
     case EXPR_THIS:
       return createThisExpr(expr->line, expr->column);
-    case EXPR_LITERAL:
-      return createLiteralExpr(expr->as.literal.value, expr->line, expr->column);
+    case EXPR_LITERAL: {
+      Expr *lit = createLiteralExpr(expr->as.literal.value, expr->line, expr->column);
+      lit->as.literal.isFloatLiteral = expr->as.literal.isFloatLiteral;
+      return lit;
+    }
     case EXPR_GET: {
       Expr *obj = cloneSimpleExpr(expr->as.get.object);
       if (!obj) return NULL;
@@ -1515,6 +1880,7 @@ static Expr *cloneSimpleExpr(Expr *expr) {
 
 static Expr *assignment(Parser *p) {
   Expr *expr = actorMessaging(p);
+  if (!expr) return NULL;
 
   if (match(p, 12, TOKEN_EQUAL, TOKEN_PLUS_EQUAL, TOKEN_MINUS_EQUAL,
             TOKEN_STAR_EQUAL, TOKEN_SLASH_EQUAL, TOKEN_PERCENT_EQUAL,
@@ -1592,7 +1958,7 @@ static Expr *actorMessaging(Parser *p) {
 }
 
 static Expr *ternary(Parser *p) {
-  Expr *expr = orExpr(p);
+  Expr *expr = coalesce(p);
 
   if (match(p, 1, TOKEN_QUESTION)) {
     Expr *thenBranch = expression(p);
@@ -1606,10 +1972,24 @@ static Expr *ternary(Parser *p) {
   return expr;
 }
 
+static Expr *coalesce(Parser *p) {
+  Expr *expr = orExpr(p);
+
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 1, TOKEN_QUESTION_QUESTION)) {
+    Token op = previous(p);
+    Expr *right = orExpr(p);
+    expr = createCoalesceExpr(expr, right, op.line, 0);
+  }
+
+  return expr;
+}
+
 static Expr *orExpr(Parser *p) {
   Expr *expr = andExpr(p);
 
-  while (match(p, 2, TOKEN_PIPE_PIPE, TOKEN_OR)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_PIPE_PIPE, TOKEN_OR)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = andExpr(p);
@@ -1623,7 +2003,8 @@ static Expr *orExpr(Parser *p) {
 static Expr *andExpr(Parser *p) {
   Expr *expr = bitwiseOr(p);
 
-  while (match(p, 2, TOKEN_AMPERSAND_AMPERSAND, TOKEN_AND)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_AMPERSAND_AMPERSAND, TOKEN_AND)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = bitwiseOr(p);
@@ -1636,7 +2017,8 @@ static Expr *andExpr(Parser *p) {
 
 static Expr *bitwiseOr(Parser *p) {
   Expr *expr = bitwiseXor(p);
-  while (match(p, 1, TOKEN_PIPE)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 1, TOKEN_PIPE)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = bitwiseXor(p);
@@ -1648,7 +2030,8 @@ static Expr *bitwiseOr(Parser *p) {
 
 static Expr *bitwiseXor(Parser *p) {
   Expr *expr = bitwiseAnd(p);
-  while (match(p, 1, TOKEN_CARET)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 1, TOKEN_CARET)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = bitwiseAnd(p);
@@ -1660,7 +2043,8 @@ static Expr *bitwiseXor(Parser *p) {
 
 static Expr *bitwiseAnd(Parser *p) {
   Expr *expr = equality(p);
-  while (match(p, 1, TOKEN_AMPERSAND)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 1, TOKEN_AMPERSAND)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = equality(p);
@@ -1673,7 +2057,8 @@ static Expr *bitwiseAnd(Parser *p) {
 static Expr *equality(Parser *p) {
   Expr *expr = comparison(p);
 
-  while (match(p, 2, TOKEN_EQUAL_EQUAL, TOKEN_BANG_EQUAL)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_EQUAL_EQUAL, TOKEN_BANG_EQUAL)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = comparison(p);
@@ -1687,7 +2072,8 @@ static Expr *equality(Parser *p) {
 static Expr *comparison(Parser *p) {
   Expr *expr = bitwiseShift(p);
 
-  while (match(p, 4, TOKEN_GREATER, TOKEN_GREATER_EQUAL, TOKEN_LESS,
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 4, TOKEN_GREATER, TOKEN_GREATER_EQUAL, TOKEN_LESS,
                TOKEN_LESS_EQUAL)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
@@ -1701,7 +2087,8 @@ static Expr *comparison(Parser *p) {
 
 static Expr *bitwiseShift(Parser *p) {
   Expr *expr = term(p);
-  while (match(p, 2, TOKEN_LESS_LESS, TOKEN_GREATER_GREATER)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_LESS_LESS, TOKEN_GREATER_GREATER)) {
      Token op = previous(p);
      char *opStr = tokenToString(op);
      Expr *right = term(p);
@@ -1714,7 +2101,8 @@ static Expr *bitwiseShift(Parser *p) {
 static Expr *term(Parser *p) {
   Expr *expr = factor(p);
 
-  while (match(p, 2, TOKEN_PLUS, TOKEN_MINUS)) {
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 2, TOKEN_PLUS, TOKEN_MINUS)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = factor(p);
@@ -1725,13 +2113,34 @@ static Expr *term(Parser *p) {
   return expr;
 }
 
-static Expr *factor(Parser *p) {
+// Power binds tighter than the other factor operators and is
+// right-associative: 2**3**2 == 2**(3**2) == 512, while
+// 2*3**2 == 2*(3**2) == 18. (It previously shared factor's
+// left-associative loop — and emitted no opcode at all.)
+static Expr *power(Parser *p) {
   Expr *expr = unary(p);
 
-  while (match(p, 5, TOKEN_SLASH, TOKEN_STAR, TOKEN_PERCENT, TOKEN_STAR_STAR, TOKEN_AT)) {
+  if (match(p, 1, TOKEN_STAR_STAR)) {
+    if (!enterDepth(p)) return expr;
     Token op = previous(p);
     char *opStr = tokenToString(op);
-    Expr *right = unary(p);
+    Expr *right = power(p);
+    expr = createBinaryExpr(expr, opStr, right, op.line, 0);
+    free(opStr);
+    p->depth--;
+  }
+
+  return expr;
+}
+
+static Expr *factor(Parser *p) {
+  Expr *expr = power(p);
+
+  int opIter = 0;
+  while (opIter++ < MAX_PARSE_DEPTH && match(p, 4, TOKEN_SLASH, TOKEN_STAR, TOKEN_PERCENT, TOKEN_AT)) {
+    Token op = previous(p);
+    char *opStr = tokenToString(op);
+    Expr *right = power(p);
     expr = createBinaryExpr(expr, opStr, right, op.line, 0);
     free(opStr);
   }
@@ -1740,21 +2149,28 @@ static Expr *factor(Parser *p) {
 }
 
 static Expr *unary(Parser *p) {
+  if (!enterDepth(p)) return createLiteralExpr(NULL_VAL, previous(p).line, 0);
   if (match(p, 1, TOKEN_AWAIT)) {
       Token op = previous(p);
       Expr *right = unary(p);
+    p->depth--;
       return createAwaitExpr(right, op.line, 0);
   }
   if (match(p, 3, TOKEN_BANG, TOKEN_MINUS, TOKEN_TILDE)) {
     Token op = previous(p);
     char *opStr = tokenToString(op);
     Expr *right = unary(p);
+    p->depth--;
     Expr *expr = createUnaryExpr(opStr, right, op.line, 0);
     free(opStr);
     return expr;
   }
 
-  return call(p);
+  {
+    Expr *prim = call(p);
+    p->depth--;
+    return prim;
+  }
 }
 
 static Expr *call(Parser *p) {
@@ -1788,6 +2204,31 @@ static Expr *call(Parser *p) {
       Expr *index = expression(p);
       consume(p, TOKEN_RIGHT_BRACKET, "Expect ']'.");
       expr = createIndexExpr(expr, index, previous(p).line, 0);
+    } else if (match(p, 1, TOKEN_QUESTION_DOT)) {
+      int line = previous(p).line;
+      if (match(p, 1, TOKEN_LEFT_BRACKET)) {
+        Expr *index = expression(p);
+        consume(p, TOKEN_RIGHT_BRACKET, "Expect ']' after ?. index.");
+        expr = createSafeIndexExpr(expr, index, line, 0);
+      } else if (check(p, TOKEN_IDENTIFIER) || isIdentLikeKeyword(peek(p).type) || isUiSoftIdent(p, peek(p).type)) {
+        Token name = advance(p);
+        char *nameStr = tokenToString(name);
+        if (match(p, 1, TOKEN_LEFT_PAREN)) {
+          ExprList *arguments = createExprList();
+          if (!check(p, TOKEN_RIGHT_PAREN)) {
+            do {
+              appendExpr(arguments, expression(p));
+            } while (match(p, 1, TOKEN_COMMA));
+          }
+          consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after ?. arguments.");
+          expr = createSafeInvokeExpr(expr, nameStr, arguments, line, 0);
+        } else {
+          expr = createSafeGetExpr(expr, nameStr, line, 0);
+        }
+        free(nameStr);
+      } else {
+        parserError(p, "Expect property name, '[', or method call after '?.'.");
+      }
     } else if (check(p, TOKEN_QUESTION)) {
       Token next = peekNext(p);
       bool isUnwrap = false;
@@ -1856,7 +2297,117 @@ static Expr *call(Parser *p) {
   return expr;
 }
 
+// Unescape a double-quoted string literal body (SPEC.md: \n \t \r \" \\ \0).
+// Unknown escapes keep both characters (e.g. "\d" stays backslash+d),
+// preserving regex patterns and Windows paths written with single
+// backslashes. Template literals already unescape separately.
+static char* unescapeStringLiteral(const char* start, int len, int* outLen) {
+    char* out = (char*)malloc((size_t)len + 1);
+    if (!out) { if (outLen) *outLen = 0; return NULL; }
+    int o = 0;
+    for (int i = 0; i < len; i++) {
+        char c = start[i];
+        if (c == '\\' && i + 1 < len) {
+            char e = start[i + 1];
+            switch (e) {
+                case 'n': out[o++] = '\n'; i++; continue;
+                case 't': out[o++] = '\t'; i++; continue;
+                case 'r': out[o++] = '\r'; i++; continue;
+                case '"': out[o++] = '"'; i++; continue;
+                case '\\': out[o++] = '\\'; i++; continue;
+                case '0': out[o++] = '\0'; i++; continue;
+                default:
+                    out[o++] = c;
+                    out[o++] = e;
+                    i++;
+                    continue;
+            }
+        }
+        out[o++] = c;
+    }
+    out[o] = '\0';
+    if (outLen) *outLen = o;
+    return out;
+}
+// [value for var in iterable if cond] desugars to an
+// immediately-invoked lambda (SPEC.md section 4.3):
+//   (func() {
+//     let $compr_iter = <iterable>;
+//     let $compr_result = [];
+//     let $compr_index = 0;
+//     while ($compr_index < len($compr_iter)) {
+//       let var = $compr_iter[$compr_index];
+//       $compr_index = $compr_index + 1;
+//       if (<cond>) { push($compr_result, value); }
+//     }
+//     return $compr_result;
+//   })()
+// The $-prefixed names cannot be written by users, so they never
+// collide with user variables, and the fresh lambda frame keeps
+// slot allocation independent of surrounding temporaries (which
+// a direct bytecode lowering inside arbitrary expressions
+// cannot guarantee).
+static Expr *buildListComprehension(Expr *value, const char *varName,
+                                    Expr *iterable, Expr *condition,
+                                    int line) {
+    const char *ITER = "$compr_iter";
+    const char *RESULT = "$compr_result";
+    const char *INDEX = "$compr_index";
+
+    StmtList *body = createStmtList();
+    appendStmt(body, createVarDeclStmt(ITER, iterable, false, false, 0, line, 0));
+    appendStmt(body, createVarDeclStmt(RESULT, createListExpr(createExprList(), line, 0), false, false, 0, line, 0));
+    appendStmt(body, createVarDeclStmt(INDEX, createLiteralExpr(NUMBER_VAL(0), line, 0), false, false, 0, line, 0));
+
+    ExprList *lenArgs = createExprList();
+    appendExpr(lenArgs, createVariableExpr(ITER, line, 0));
+    Expr *loopCond = createBinaryExpr(createVariableExpr(INDEX, line, 0), "<",
+        createCallExpr(createVariableExpr("len", line, 0), lenArgs, line, 0),
+        line, 0);
+
+    StmtList *loopBody = createStmtList();
+    appendStmt(loopBody, createVarDeclStmt(varName,
+        createIndexExpr(createVariableExpr(ITER, line, 0),
+                        createVariableExpr(INDEX, line, 0), line, 0),
+        false, false, 0, line, 0));
+    appendStmt(loopBody, createExpressionStmt(
+        createAssignExpr(INDEX,
+            createBinaryExpr(createVariableExpr(INDEX, line, 0), "+",
+                             createLiteralExpr(NUMBER_VAL(1), line, 0), line, 0),
+            line, 0), line, 0));
+
+    ExprList *pushArgs = createExprList();
+    appendExpr(pushArgs, createVariableExpr(RESULT, line, 0));
+    appendExpr(pushArgs, value);
+    Stmt *pushStmt = createExpressionStmt(
+        createCallExpr(createVariableExpr("push", line, 0), pushArgs, line, 0),
+        line, 0);
+    if (condition) {
+        StmtList *thenBody = createStmtList();
+        appendStmt(thenBody, pushStmt);
+        appendStmt(loopBody, createIfStmt(condition, createBlockStmt(thenBody, line, 0), NULL, line, 0));
+    } else {
+        appendStmt(loopBody, pushStmt);
+    }
+
+    appendStmt(body, createWhileStmt(loopCond, createBlockStmt(loopBody, line, 0), line, 0));
+    appendStmt(body, createReturnStmt(createVariableExpr(RESULT, line, 0), line, 0));
+
+    Expr *lambda = createLambdaExpr(createStringList(), body, line, 0);
+    return createCallExpr(lambda, createExprList(), line, 0);
+}
+
 static Expr *primary(Parser *p) {
+  if (match(p, 1, TOKEN_SPAWN)) {
+    // spawn <expr>: the runtime is synchronous, so this simply
+    // evaluates its operand (actor construction is already
+    // immediate; there are no fibers to launch it onto). It
+    // exists so documented examples (`let c = spawn Counter();`)
+    // run as written. Delegating to unary() keeps postfix calls
+    // binding to the operand: spawn Counter() constructs.
+    return unary(p);
+  }
+
   if (match(p, 1, TOKEN_COMPTIME)) {
     consume(p, TOKEN_LEFT_BRACE, "Expect '{' after 'comptime'.");
     StmtList *body = block(p);
@@ -1895,19 +2446,32 @@ static Expr *primary(Parser *p) {
     Token token = previous(p);
     char *numStr = tokenToString(token);
     double value = strtod(numStr, NULL);
+    // Record float spelling (0.0, 1e3) so the type checker can
+    // keep it FLOAT; the double value alone cannot distinguish
+    // 0 from 0.0. Hex spellings (if any) are integers.
+    bool isFloat = false;
+    if (!(numStr[0] == '0' && (numStr[1] == 'x' || numStr[1] == 'X'))) {
+      isFloat = strpbrk(numStr, ".eE") != NULL;
+    }
     free(numStr);
-    return createLiteralExpr(NUMBER_VAL(value), token.line, 0);
+    Expr *lit = createLiteralExpr(NUMBER_VAL(value), token.line, 0);
+    lit->as.literal.isFloatLiteral = isFloat;
+    return lit;
   }
 
   if (match(p, 1, TOKEN_STRING)) {
     Token token = previous(p);
-    // Extract string without quotes
+    // Extract string without quotes, processing escape sequences
+    // promised by SPEC.md (newline/tab/CR/quote/backslash/NUL escapes).
+    // Previously the raw bytes were copied verbatim.
+    // raw bytes were copied, so "a\nb" had length 4 and escapes like
+    // \" only worked by accident in the scanner.
     int len = token.length - 2;
-    char *str = (char *)malloc(len + 1);
-    memcpy(str, token.start + 1, len);
-    str[len] = '\0';
+    int unescapedLen = 0;
+    char *str = unescapeStringLiteral(token.start + 1, len, &unescapedLen);
+    if (!str) { parserError(p, "Out of memory in string literal."); return NULL; }
     Expr *expr =
-        createLiteralExpr(OBJ_VAL(copyString(str, len)), token.line, 0);
+        createLiteralExpr(OBJ_VAL(copyString(str, unescapedLen)), token.line, 0);
     free(str);
     return expr;
   }
@@ -2104,9 +2668,36 @@ static Expr *primary(Parser *p) {
     int startLine = previous(p).line;
     ExprList *elements = createExprList();
     if (!check(p, TOKEN_RIGHT_BRACKET)) {
-      do {
+      Expr *firstElement = expression(p);
+      if (match(p, 1, TOKEN_FOR)) {
+        int compLine = previous(p).line;
+        Token varTok;
+        if (check(p, TOKEN_IDENTIFIER)) {
+          varTok = advance(p);
+        } else {
+          parserError(p, "Expect loop variable name in comprehension.");
+          varTok = peek(p);
+        }
+        char *varName = tokenToString(varTok);
+        consume(p, TOKEN_IN, "Expect 'in' after the comprehension variable.");
+        Expr *iterable = expression(p);
+        Expr *condition = NULL;
+        if (match(p, 1, TOKEN_IF)) {
+          condition = expression(p);
+        }
+        if (check(p, TOKEN_FOR)) {
+          parserError(p, "Only one 'for' clause is supported in a comprehension; nest comprehensions instead.");
+        }
+        consume(p, TOKEN_RIGHT_BRACKET, "Expect ']' to close comprehension.");
+        Expr *compExpr = buildListComprehension(firstElement, varName, iterable, condition, compLine);
+        free(varName);
+        freeExprList(elements);
+        return compExpr;
+      }
+      appendExpr(elements, firstElement);
+      while (match(p, 1, TOKEN_COMMA)) {
         appendExpr(elements, expression(p));
-      } while (match(p, 1, TOKEN_COMMA));
+      }
     }
     consume(p, TOKEN_RIGHT_BRACKET, "Expect ']'.");
     
@@ -2178,7 +2769,10 @@ static Expr *primary(Parser *p) {
   }
 
   parserError(p, "Expect expression.");
-  return NULL;
+  // Recovery literal instead of NULL: callers (assignment,
+  // list literals, binary chains) assume non-NULL. The parse
+  // has already failed (hadError), so this node never runs.
+  return createLiteralExpr(NULL_VAL, p->current > 0 ? previous(p).line : 0, 0);
 }
 
 static Stmt *policyDecl(Parser *p) {
@@ -2304,7 +2898,7 @@ static Stmt *tensorDecl(Parser *p) {
         if (dimCount + 1 > dimCap) {
             int oldCap = dimCap;
             dimCap = GROW_CAPACITY(oldCap);
-            dims = GROW_ARRAY(int, dims, oldCap, dimCap);
+            dims = GROW_ARRAY(&vm, int, dims, oldCap, dimCap);
         }
         dims[dimCount++] = dim;
         
@@ -2330,7 +2924,7 @@ static Stmt *tensorDecl(Parser *p) {
     consume(p, TOKEN_SEMICOLON, "Expect ';'.");
     
     Stmt *stmt = createTensorDeclStmt(name, dataType, dims, dimCount, initializer, line, 0);
-    FREE_ARRAY(int, dims, dimCap);
+    FREE_ARRAY(&vm, int, dims, dimCap);
     free(dataType);
     free(name);
     return stmt;
@@ -2368,6 +2962,14 @@ static Stmt *layerDecl(Parser *p) {
     
     StmtList *methods = createStmtList();
     while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        // Optional `override` modifier (contextual keyword: the
+        // scanner emits a plain identifier).
+        if (check(p, TOKEN_IDENTIFIER)) {
+            Token t = peek(p);
+            if (t.length == 8 && memcmp(t.start, "override", 8) == 0) {
+                advance(p);
+            }
+        }
         if (match(p, 1, TOKEN_FUNC)) {
             appendStmt(methods, funcDecl(p, "method", false, ACCESS_PUBLIC, false, false, NULL));
         } else if (match(p, 1, TOKEN_ASYNC)) {
@@ -2408,7 +3010,14 @@ static Stmt *activateStmt(Parser *p) {
 
 static Stmt *uiAppDecl(Parser *p) {
     Token keyword = previous(p);
-    Token nameTok = consume(p, TOKEN_IDENTIFIER, "Expect App name.");
+    // App/Window names may be soft keywords (Main, ...) in UI code.
+    Token nameTok;
+    if (check(p, TOKEN_IDENTIFIER) || isIdentLikeKeyword(peek(p).type) ||
+        peek(p).type == TOKEN_UI_MAIN) {
+        nameTok = advance(p);
+    } else {
+        nameTok = consume(p, TOKEN_IDENTIFIER, "Expect App name.");
+    }
     char *name = tokenToString(nameTok);
     consume(p, TOKEN_LEFT_BRACE, "Expect '{' before App body.");
     StmtList *body = block(p);
@@ -2419,7 +3028,13 @@ static Stmt *uiAppDecl(Parser *p) {
 
 static Stmt *uiWindowDecl(Parser *p) {
     Token keyword = previous(p);
-    Token nameTok = consume(p, TOKEN_IDENTIFIER, "Expect Window name.");
+    Token nameTok;
+    if (check(p, TOKEN_IDENTIFIER) || isIdentLikeKeyword(peek(p).type) ||
+        peek(p).type == TOKEN_UI_MAIN) {
+        nameTok = advance(p);
+    } else {
+        nameTok = consume(p, TOKEN_IDENTIFIER, "Expect Window name.");
+    }
     char *name = tokenToString(nameTok);
     consume(p, TOKEN_LEFT_BRACE, "Expect '{' before Window body.");
     StmtList *body = block(p);
@@ -2472,8 +3087,46 @@ static Stmt *uiComponentDecl(Parser *p) {
 
     StmtList *children = NULL;
     if (match(p, 1, TOKEN_LEFT_BRACE)) {
-        children = block(p);
-    } else {
+        // Component children: statements/components like block(),
+        // plus bare expression children (text content such as
+        // `{ "Hello" }`, `{ visitorCount }`, or
+        // `{ "Build " + name }`) terminated by ';' or by the
+        // closing brace with no semicolon.
+        if (!enterDepth(p)) {
+            children = createStmtList();
+        } else {
+            children = createStmtList();
+            while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+                int prevCurrent = p->current;
+                PxTokenType tt = peek(p).type;
+                if (tt == TOKEN_STRING || tt == TOKEN_NUMBER ||
+                    tt == TOKEN_IDENTIFIER) {
+                    Expr *e = expression(p);
+                    appendStmt(children, createExpressionStmt(e, e ? e->line : tagTok.line, 0));
+                    if (!match(p, 1, TOKEN_SEMICOLON) &&
+                        !check(p, TOKEN_RIGHT_BRACE)) {
+                        parserError(p, "Expect ';' or '}' after component child.");
+                    }
+                } else {
+                    Stmt *decl = declaration(p);
+                    if (p->panicMode) {
+                        freeStmt(decl);
+                        synchronize(p);
+                    } else if (decl) {
+                        appendStmt(children, decl);
+                    }
+                }
+                if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+                    advance(p);
+                }
+            }
+            consume(p, TOKEN_RIGHT_BRACE, "Expect '}' after component children.");
+            p->depth--;
+        }
+    } else if (!check(p, TOKEN_RIGHT_BRACE)) {
+        // Bodiless component. A following ';' is consumed for the
+        // usual `Icon(...);` form; directly before the parent's
+        // '}' no terminator is needed (`{ Icon(...) }`).
         consume(p, TOKEN_SEMICOLON, "Expect ';' or '{' after component.");
     }
 

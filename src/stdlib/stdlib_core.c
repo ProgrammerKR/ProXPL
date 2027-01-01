@@ -54,6 +54,203 @@ extern Value native_clock(int argCount, Value* args);
 extern Value nativeLoadConfig(int argCount, Value *args);
 
 
+// --- Channels -------------------------------------------------
+// Buffered FIFO queues (ObjChannel). Construction is Channel(cap);
+// send/receive go through the actor messaging operators (! and ?,
+// handled in actorDispatch), which never block in this
+// synchronous runtime: sending to a full channel or receiving
+// from an empty one is a loud (catchable) runtime error.
+static Value native_Channel(int argCount, Value* args) {
+    if (argCount != 1) {
+        runtimeError(&vm, "Channel expects 1 argument (capacity).");
+        return NIL_VAL;
+    }
+    if (!IS_NUMBER(args[0])) {
+        runtimeError(&vm, "Channel capacity must be a number.");
+        return NIL_VAL;
+    }
+    int capacity = (int)AS_NUMBER(args[0]);
+    if (capacity < 0) {
+        runtimeError(&vm, "Channel capacity must be >= 0.");
+        return NIL_VAL;
+    }
+    return OBJ_VAL(newChannel(capacity));
+}
+
+static Value native_chan_close(int argCount, Value* args) {
+    if (argCount != 1 || !IS_CHANNEL(args[0])) {
+        runtimeError(&vm, "chan_close expects a channel.");
+        return NIL_VAL;
+    }
+    AS_CHANNEL(args[0])->isClosed = true;
+    return NIL_VAL;
+}
+
+static Value native_chan_len(int argCount, Value* args) {
+    if (argCount != 1 || !IS_CHANNEL(args[0])) {
+        runtimeError(&vm, "chan_len expects a channel.");
+        return NIL_VAL;
+    }
+    return NUMBER_VAL((double)AS_CHANNEL(args[0])->count);
+}
+
+// ---- StringBuilder backing store (native) ----
+// Repeated immutable concatenation (`s = s + chunk` in a loop)
+// copies the whole accumulated string on every step: O(n^2).
+// StringBuilder instead appends into a plain growable buffer
+// behind an ObjForeign handle (the GC finalizer frees it,
+// mirroring the net socket handles) and materializes the
+// ProXPL string once in sb_to_string: amortized O(1) appends,
+// O(total) build. The ergonomic class lives in std/lib/str.prox.
+typedef struct {
+    char* chars;
+    size_t length;
+    size_t capacity;
+} StrBuf;
+
+static void strBufFinalizer(void* payload) {
+    StrBuf* sb = (StrBuf*)payload;
+    if (sb != NULL) {
+        free(sb->chars);
+        free(sb);
+    }
+}
+
+static StrBuf* strBufOf(Value v) {
+    if (!IS_FOREIGN(v)) return NULL;
+    return (StrBuf*)AS_FOREIGN(v)->library;
+}
+
+static int strBufAppendN(StrBuf* sb, const char* chars, size_t len) {
+    if (len == 0) return 1;
+    if (sb->length + len > sb->capacity) {
+        size_t newCap = sb->capacity != 0 ? sb->capacity : 64;
+        while (newCap < sb->length + len) newCap *= 2;
+        char* grown = (char*)realloc(sb->chars, newCap);
+        if (grown == NULL) return 0;
+        sb->chars = grown;
+        sb->capacity = newCap;
+    }
+    memcpy(sb->chars + sb->length, chars, len);
+    sb->length += len;
+    return 1;
+}
+
+static Value native_sb_new(int argCount, Value* args) {
+    (void)args;
+    if (argCount != 0) {
+        runtimeError(&vm, "StringBuilder() takes no arguments.");
+        return NIL_VAL;
+    }
+    StrBuf* sb = (StrBuf*)calloc(1, sizeof(StrBuf));
+    if (sb == NULL) {
+        runtimeError(&vm, "StringBuilder: out of memory.");
+        return NIL_VAL;
+    }
+    ObjString* tag = copyString("StringBuilder", 13);
+    push(&vm, OBJ_VAL(tag));
+    ObjForeign* foreign = newForeign(tag, sb, NULL, strBufFinalizer);
+    pop(&vm);
+    return OBJ_VAL(foreign);
+}
+
+static Value native_sb_append(int argCount, Value* args) {
+    if (argCount != 2) {
+        runtimeError(&vm, "sb_append(handle, value) expects 2 arguments.");
+        return NIL_VAL;
+    }
+    StrBuf* sb = strBufOf(args[0]);
+    if (sb == NULL) {
+        runtimeError(&vm, "sb_append: invalid StringBuilder handle.");
+        return NIL_VAL;
+    }
+    if (IS_STRING(args[1])) {
+        ObjString* s = AS_STRING(args[1]);
+        if (!strBufAppendN(sb, s->chars, (size_t)s->length)) {
+            runtimeError(&vm, "StringBuilder: out of memory.");
+            return NIL_VAL;
+        }
+    } else {
+        char* tmp = valueToCString(args[1]);
+        int ok = tmp != NULL && strBufAppendN(sb, tmp, strlen(tmp));
+        free(tmp);
+        if (!ok) {
+            runtimeError(&vm, "StringBuilder: out of memory.");
+            return NIL_VAL;
+        }
+    }
+    return NIL_VAL;
+}
+
+static Value native_sb_append_char(int argCount, Value* args) {
+    if (argCount != 2) {
+        runtimeError(&vm, "sb_append_char(handle, ch) expects 2 arguments.");
+        return NIL_VAL;
+    }
+    StrBuf* sb = strBufOf(args[0]);
+    if (sb == NULL) {
+        runtimeError(&vm, "sb_append_char: invalid StringBuilder handle.");
+        return NIL_VAL;
+    }
+    if (IS_STRING(args[1])) {
+        ObjString* s = AS_STRING(args[1]);
+        if (s->length > 0 && !strBufAppendN(sb, s->chars, 1)) {
+            runtimeError(&vm, "StringBuilder: out of memory.");
+            return NIL_VAL;
+        }
+    } else if (IS_NUMBER(args[1])) {
+        char c = (char)(int)AS_NUMBER(args[1]);
+        if (!strBufAppendN(sb, &c, 1)) {
+            runtimeError(&vm, "StringBuilder: out of memory.");
+            return NIL_VAL;
+        }
+    } else {
+        runtimeError(&vm, "sb_append_char: expected a 1-character string or a byte number.");
+        return NIL_VAL;
+    }
+    return NIL_VAL;
+}
+
+static Value native_sb_to_string(int argCount, Value* args) {
+    if (argCount != 1) {
+        runtimeError(&vm, "sb_to_string(handle) expects 1 argument.");
+        return NIL_VAL;
+    }
+    StrBuf* sb = strBufOf(args[0]);
+    if (sb == NULL) {
+        runtimeError(&vm, "sb_to_string: invalid StringBuilder handle.");
+        return NIL_VAL;
+    }
+    return OBJ_VAL(copyString(sb->chars != NULL ? sb->chars : "", (int)sb->length));
+}
+
+static Value native_sb_len(int argCount, Value* args) {
+    if (argCount != 1) {
+        runtimeError(&vm, "sb_len(handle) expects 1 argument.");
+        return NIL_VAL;
+    }
+    StrBuf* sb = strBufOf(args[0]);
+    if (sb == NULL) {
+        runtimeError(&vm, "sb_len: invalid StringBuilder handle.");
+        return NIL_VAL;
+    }
+    return NUMBER_VAL((double)sb->length);
+}
+
+static Value native_sb_clear(int argCount, Value* args) {
+    if (argCount != 1) {
+        runtimeError(&vm, "sb_clear(handle) expects 1 argument.");
+        return NIL_VAL;
+    }
+    StrBuf* sb = strBufOf(args[0]);
+    if (sb == NULL) {
+        runtimeError(&vm, "sb_clear: invalid StringBuilder handle.");
+        return NIL_VAL;
+    }
+    sb->length = 0;
+    return NIL_VAL;
+}
+
 static Value native_len(int argCount, Value* args) {
     if (argCount < 1) return NUMBER_VAL(0);
     if (IS_STRING(args[0])) return NUMBER_VAL((double)AS_STRING(args[0])->length);
@@ -61,6 +258,7 @@ static Value native_len(int argCount, Value* args) {
          return NUMBER_VAL((double)AS_LIST(args[0])->count);
     }
     if (IS_DICTIONARY(args[0])) return NUMBER_VAL((double)AS_DICTIONARY(args[0])->items.count);
+    if (IS_CHANNEL(args[0])) return NUMBER_VAL((double)AS_CHANNEL(args[0])->count);
     if (IS_TENSOR(args[0])) {
         ObjTensor* t = AS_TENSOR(args[0]);
         return NUMBER_VAL((t->dimCount > 0 && t->dims) ? (double)t->dims[0] : (double)t->size);
@@ -101,13 +299,26 @@ static void registerModule(VM* pVM, const char* name, ObjModule* module) {
 
 static Value native_push(int argCount, Value* args) {
     if (argCount < 2) return NIL_VAL;
+    if (IS_TENSOR(args[0])) {
+        // 1-D numeric tensors are ProXPL's numeric arrays (e.g.
+        // [1,2] is a tensor). Appending must work here or numeric
+        // queues silently lose elements.
+        ObjTensor* tensor = AS_TENSOR(args[0]);
+        if (tensor->dimCount != 1 || !IS_NUMBER(args[1])) return NIL_VAL;
+        tensor->data = GROW_ARRAY(&vm, double, tensor->data,
+                                  tensor->size, tensor->size + 1);
+        tensor->data[tensor->size] = AS_NUMBER(args[1]);
+        tensor->size++;
+        tensor->dims[0]++;
+        return args[1];
+    }
     if (!IS_LIST(args[0])) return NIL_VAL;
     ObjList* list = AS_LIST(args[0]);
     Value item = args[1];
     if (list->capacity < list->count + 1) {
         int oldCapacity = list->capacity;
         list->capacity = GROW_CAPACITY(oldCapacity);
-        list->items = GROW_ARRAY(Value, list->items, oldCapacity, list->capacity);
+        list->items = GROW_ARRAY(&vm, Value, list->items, oldCapacity, list->capacity);
     }
     list->items[list->count++] = item;
     return item; 
@@ -115,6 +326,14 @@ static Value native_push(int argCount, Value* args) {
 
 static Value native_pop(int argCount, Value* args) {
     if (argCount < 1) return NIL_VAL;
+    if (IS_TENSOR(args[0])) {
+        ObjTensor* tensor = AS_TENSOR(args[0]);
+        if (tensor->dimCount != 1 || tensor->size == 0) return NIL_VAL;
+        // Buffer stays allocated (push reallocs exactly); only
+        // size/dims shrink, which is what len()/indexing observe.
+        tensor->dims[0]--;
+        return NUMBER_VAL(tensor->data[--tensor->size]);
+    }
     if (!IS_LIST(args[0])) return NIL_VAL;
     ObjList* list = AS_LIST(args[0]);
     if (list->count == 0) return NIL_VAL;
@@ -341,6 +560,16 @@ void registerStdLib(VM* pVM) {
     tableSet(&pVM->globals, stdName, OBJ_VAL(stdMod));
     pop(pVM);
     pop(pVM);
+
+    defineNative(pVM, "Channel", native_Channel);
+    defineNative(pVM, "chan_close", native_chan_close);
+    defineNative(pVM, "chan_len", native_chan_len);
+    defineNative(pVM, "sb_new", native_sb_new);
+    defineNative(pVM, "sb_append", native_sb_append);
+    defineNative(pVM, "sb_append_char", native_sb_append_char);
+    defineNative(pVM, "sb_to_string", native_sb_to_string);
+    defineNative(pVM, "sb_len", native_sb_len);
+    defineNative(pVM, "sb_clear", native_sb_clear);
 
     defineNative(pVM, "clock", native_clock);
     defineNative(pVM, "len", native_len);

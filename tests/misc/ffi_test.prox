@@ -1,29 +1,85 @@
-// ffi_test.prox
-print "Testing FFI...";
+// ffi_test.prox — FFI smoke test.
+//
+// Exercises the extern declaration form and the libffi call path in
+// ffi_bridge.c: loading libc symbols and calling them with string,
+// int and pointer arguments, then checking the numeric results.
+// Platform branches select the C library at runtime (extern loads
+// its library eagerly, so both platforms' declarations cannot
+// coexist unconditionally; declarations are block-scoped, so the
+// checks run inside the same branch via runChecks).
+//
+// Requires a libffi-enabled binary (CMake: automatic when libffi is
+// found; Makefile: automatic when ffi.h is present). The script
+// runner (tests/run_all_tests.sh) and CTest skip this file for stub
+// builds.
+//
+// NOTE: callForeign's return type is a guess (no declared signature
+// exists in the FFI surface) -- see ffi_bridge.c. The default
+// full-width integer return preserves exact results for the int-
+// and pointer-returning calls below; `pow` (double return) is only
+// exercised when PROXPL_FFI_DOUBLE_RETURN is set.
 
-// Load standard C library
-// On Windows, it's usually msvcrt.dll or ucrtbase.dll
-// On Linux, it's libc.so.6
-// Assuming Windows for now based on user info.
+use std.native.os;
+use std.native.process;
 
-// Try loading 'puts' from msvcrt
-extern "msvcrt.dll" "puts" func c_puts(s);
+// doubleMode: PROXPL_FFI_DOUBLE_RETURN switches ALL numeric
+// marshalling to double (process-wide), so int-arg callees like
+// abs cannot be asserted in that mode.
+func runChecks(c_puts, c_abs, c_strlen, doubleMode) {
+    print "Calling C puts:";
+    c_puts("Hello from native C world!");
 
-// Try loading 'abs'
-extern "msvcrt.dll" "abs" func c_abs(n);
+    if (!doubleMode) {
+        print "Calling C abs(-10):";
+        let res = c_abs(-10);
+        print res;
+        if (res == 10) {
+            print "FFI abs OK";
+        } else {
+            print "FFI Failure: abs(-10) = " + to_string(res);
+            exit(1);
+        }
+    } else {
+        print "Skipping abs check in double-return mode";
+    }
 
-// Try loading 'pow' using full path if needed, or rely on system path
-// extern "libm.so.6" "pow" func c_pow(b, e); // Linux example
-
-print "Calling C puts:";
-c_puts("Hello from native C world!");
-
-print "Calling C abs(-10):";
-let res = c_abs(-10);
-print res;
-
-if (res == 10) {
-    print "FFI Success!";
-} else {
-    print "FFI Failure!";
+    if (!doubleMode) {
+        print "Calling C strlen:";
+        let n = c_strlen("hello ffi");
+        print n;
+        if (n == 9) {
+            print "FFI strlen OK";
+        } else {
+            print "FFI Failure: strlen = " + to_string(n);
+            exit(1);
+        }
+    } else {
+        print "Skipping strlen check in double-return mode";
+    }
 }
+
+if (os.platform() == "windows") {
+    extern "msvcrt.dll" "puts" func c_puts(s);
+    extern "msvcrt.dll" "abs" func c_abs(n);
+    extern "msvcrt.dll" "strlen" func c_strlen(s);
+    runChecks(c_puts, c_abs, c_strlen, false);
+} else {
+    extern "libc.so.6" "puts" func c_puts(s);
+    extern "libc.so.6" "abs" func c_abs(n);
+    extern "libc.so.6" "strlen" func c_strlen(s);
+    extern "libm.so.6" "pow" func c_pow(b, e);
+    let doubleMode = (process.env_get("PROXPL_FFI_DOUBLE_RETURN") != null);
+    runChecks(c_puts, c_abs, c_strlen, doubleMode);
+
+    if (doubleMode) {
+        let p = c_pow(2.0, 10.0);
+        if (p == 1024.0) {
+            print "FFI pow (double return) OK";
+        } else {
+            print "FFI Failure: pow(2,10) = " + to_string(p);
+            exit(1);
+        }
+    }
+}
+
+print "FFI Success!";

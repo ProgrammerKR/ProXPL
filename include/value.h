@@ -65,6 +65,14 @@ void writeValueArray(ValueArray *array, Value value);
 void freeValueArray(ValueArray *array);
 void printValue(Value value);
 
+// Render any value to a freshly malloc'd, NUL-terminated string
+// (caller frees with free()). Containers render their contents
+// recursively: [1, "two", true], {"k": 1}, [[1, 2], [3, 4]] for
+// tensors. Strings render raw at the top level and quoted when
+// nested. Depth/element budgets keep self-referential or huge
+// containers finite. Shared by printValue and to_string.
+char *valueToCString(Value value);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,54 @@
+// Regression tests for parser robustness against malformed
+// input, found by randomized fuzzing under ASan/UBSan:
+//
+//   "="            -> NULL deref in assignment() (primary
+//                     returned NULL for unexpected tokens)
+//   "["            -> NULL deref in isTensorCandidate()
+//                     (NULL list element)
+//   "enum\"\""     -> infinite loop in enumDecl (consume()
+//                     cannot progress on mismatch)
+//   match garbage  -> same progress hazard in match arms
+//   "{ = }"        -> block() progress guard coverage
+//   "switch case=>\"\"" -> infinite loop in switchStmt's
+//                     case-body loop (statement made no
+//                     progress in error recovery)
+//
+// Every fixture must FAIL CLEANLY with exit code 65 (parse
+// error) — never crash (139/SIGSEGV), never hang — when run
+// as a script. Fixtures live in .txt files so suite globs do
+// not execute them directly. Paths are repo-root relative.
+
+use std.native.process;
+use std.lib.sys;
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+if (Sys.OS == "Windows") {
+    print("SKIP: subprocess robustness test is POSIX-oriented");
+    exit(0);
+}
+
+let exe = Sys.argv()[0];
+
+let fixtures = [
+    "tests/language/robust_eq.txt",
+    "tests/language/robust_bracket.txt",
+    "tests/language/robust_enum_hang.txt",
+    "tests/language/robust_match.txt",
+    "tests/language/robust_brace_eq.txt",
+    "tests/language/robust_switch_hang.txt"
+];
+
+for (let i = 0; i < len(fixtures); i = i + 1) {
+    let rc = process.exec_file(exe, [fixtures[i]]);
+    assertEq(rc, 65, fixtures[i] + " fails cleanly with exit 65");
+}
+
+print("ALL PARSER ROBUSTNESS TESTS PASSED");

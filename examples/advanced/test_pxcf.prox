@@ -7,10 +7,13 @@ std.io.println("--- Testing PXCF Parser ---");
 // Note: We use std.io.print directly or print if available globally
 var config = loadConfig("proxconfig.pxcf");
 
-if (config != nil) {
-    std.io.println(config.project.name);
-    std.io.println(config.runtime.threads);
-    std.io.println(config.project.author);
+if (config != null) {
+    // loadConfig returns nested dictionaries, so sections and
+    // fields are read back with index access.
+    std.io.println(config["project"]["name"]);
+    std.io.println(config["project"]["version"]);
+    std.io.println(config["project"]["author"]);
+    std.io.println(config["compiler"]["target"]);
 } else {
     std.io.println("Failed to load config file!");
 }

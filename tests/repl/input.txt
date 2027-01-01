@@ -1,0 +1,14 @@
+let x = 40
+x + 2
+func add(a, b) {
+    return a + b;
+}
+add(x, 2)
+class P {
+    func hi() { return "hi"; }
+}
+P().hi()
+print("done")
+[1, 2,
+ 3]
+exit

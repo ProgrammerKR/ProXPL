@@ -1,6 +1,6 @@
 # ProXPL Versioning and Release Guide
 
-**Current Version: 1.6.5**  
+**Current Version: 1.7.0**  
 **Release Date: December 2026**
 
 This document describes the versioning strategy, semantic versioning policy, and release procedures for ProXPL.
@@ -256,7 +256,7 @@ File: `include/prox/version.h` (included via `include/common.h`)
 #define PROXPL_VERSION_MAJOR 1
 #define PROXPL_VERSION_MINOR 6
 #define PROXPL_VERSION_PATCH 5
-#define PROXPL_VERSION_STRING "1.6.5"
+#define PROXPL_VERSION_STRING "1.7.0"
 #define PROXPL_VERSION_PRERELEASE ""
 ```
 
@@ -268,7 +268,7 @@ File: `include/prox/version.h` (included via `include/common.h`)
 
 ```proxpl
 func main() {
-    print(version());  // Outputs: "ProXPL 1.6.5"
+    print(version());  // Outputs: "ProXPL 1.7.0"
 }
 ```
 

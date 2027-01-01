@@ -1,0 +1,59 @@
+// Regression tests for StringBuilder (std/lib/str): amortized
+// string building into a native growable buffer, replacing the
+// O(n^2) `s = s + chunk` loop pattern. Misuse of the underlying
+// sb_* natives must fail loudly and catchably, never crash.
+
+use std.lib.str;
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+let sb = StringBuilder();
+assertEq(sb.toString(), "", "empty builder materializes to empty string");
+assertEq(sb.len(), 0, "empty builder length is 0");
+
+sb.append("hello");
+sb.append(" ");
+sb.append("world");
+assertEq(sb.toString(), "hello world", "basic appends concatenate");
+assertEq(sb.len(), 11, "len tracks appended bytes");
+
+let chained = StringBuilder().append("a").append("b").append(3);
+assertEq(chained.toString(), "ab3", "append returns this for chaining; numbers stringify");
+
+sb.appendChar("!");
+assertEq(sb.toString(), "hello world!", "appendChar appends one character");
+
+sb.appendLine("next");
+assertEq(sb.toString(), "hello world!next\n", "appendLine appends value plus newline");
+
+sb.clear();
+assertEq(sb.len(), 0, "clear resets length");
+assertEq(sb.toString(), "", "clear empties content");
+sb.append("reuse");
+assertEq(sb.toString(), "reuse", "builder stays usable after clear");
+
+// The case that makes immutable concat quadratic: 20k appends.
+let big = StringBuilder();
+for (let i = 0; i < 20000; i = i + 1) {
+    big.append("x");
+}
+assertEq(big.len(), 20000, "20k single-char appends tracked");
+assertEq(len(big.toString()), 20000, "20k appends materialize fully");
+
+// Misuse of the native handle API is a catchable error.
+let errMsg = "";
+try {
+    sb_append(42, "nope");
+} catch (e) {
+    errMsg = e;
+}
+assertEq(errMsg, "sb_append: invalid StringBuilder handle.", "invalid handle errors loudly");
+
+print("ALL STRING BUILDER TESTS PASSED");

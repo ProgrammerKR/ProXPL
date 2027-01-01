@@ -1,3 +1,18 @@
+// std.lib.net -- real TCP sockets and a small HTTP/1.1 client.
+//
+// Backed by std.native.net (src/stdlib/net_native.c): blocking
+// POSIX/Winsock sockets. Listener and connection handles are
+// opaque foreign values; close them with Net.close (or let the GC
+// finalizer do it). There is no TLS: http_get/http_post accept
+// http:// URLs only and return null for https:// or on any
+// connection failure.
+//
+//   let listener = Net.tcpListener("127.0.0.1", 0);
+//   let port = Net.listenerPort(listener);   // ephemeral port
+//   let res = Net.get("http://127.0.0.1:8000/path");
+//   res["status"]  // number
+//   res["body"]    // string
+
 use std.native.net;
 
 class Net {
@@ -5,8 +20,16 @@ class Net {
         return net.tcp_listener(to_string(host), port);
     }
 
+    static func listenerPort(listener) {
+        return net.listener_port(listener);
+    }
+
     static func accept(listener) {
         return net.accept(listener);
+    }
+
+    static func connect(host, port) {
+        return net.connect(to_string(host), port);
     }
 
     static func read(conn) {
@@ -17,13 +40,17 @@ class Net {
         return net.write(conn, to_string(data));
     }
 
-    static func get(url) {
-        print("[Net] HTTP GET not implemented in std.native.net for URL: " + to_string(url));
-        return null;
+    static func close(conn) {
+        return net.close(conn);
     }
-    
+
+    // HTTP GET -> {status, body} dict, or null on failure.
+    static func get(url) {
+        return net.http_get(to_string(url));
+    }
+
+    // HTTP POST (text/plain body) -> {status, body} dict, or null.
     static func post(url, body) {
-        print("[Net] HTTP POST not implemented in std.native.net for URL: " + to_string(url));
-        return null;
+        return net.http_post(to_string(url), to_string(body));
     }
 }

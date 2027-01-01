@@ -252,16 +252,26 @@ typedef struct {
   Obj obj;
   ObjString *name;
   int paramCount;
-  struct ObjClosure **resolvers;
+  struct ObjResolver **resolvers;
   int resolverCount;
   int resolverCapacity;
 } ObjIntent;
 
+// One position of a resolver pattern: either a binder (the
+// argument binds to a handler local of that name; codegen
+// declares those) or a literal matched by value at dispatch.
 typedef struct {
+  Value literal;
+  bool isBinder;
+} ResolverPattern;
+
+typedef struct ObjResolver {
   Obj obj;
   ObjString *name;
   int targetIntentId;
   ObjClosure *handler;
+  ResolverPattern *patterns;
+  int patternCount;
 } ObjResolver;
 
 typedef struct ObjMessage {
@@ -311,11 +321,14 @@ struct ObjInstance *newInstance(struct ObjClass *klass);
 struct ObjBoundMethod *newBoundMethod(Value receiver, ObjClosure *method);
 
 ObjIntent *newIntent(ObjString *name, int paramCount);
-void intentAddResolver(ObjIntent* intent, ObjClosure* resolver);
-ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler);
+void intentAddResolver(ObjIntent* intent, ObjResolver* resolver);
+ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler, ResolverPattern *patterns, int patternCount);
 struct ObjList *newList(void);
 struct ObjDictionary *newDictionary(void);
-ObjForeign *newForeign(ObjString* name, void* library, void* function);
+// Foreign handle: `library` is the opaque payload, `function`
+// an optional callable C target (FFI), and `finalizer` an
+// optional payload destructor the GC runs on collection/shutdown.
+ObjForeign *newForeign(ObjString* name, void* library, void* function, void (*finalizer)(void*));
 struct ObjTask *newTask(void* hdl, ResumeFn resume);
 ObjTensor *newTensor(int dimCount, int *dims, double *data);
 ObjContext *newContext(ObjString *name);

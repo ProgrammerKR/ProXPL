@@ -1,0 +1,37 @@
+// Regression tests for the `--check` CLI flag: parse +
+// type-check only (no execution), with runFile-compatible exit
+// codes (0 clean, 65 diagnostics, 74 unreadable file).
+//
+// The fixtures are .txt files so the suite/Cinder globs do not
+// pick them up as standalone test scripts. Paths are relative
+// to the repository root (the runners' working directory).
+
+use std.native.process;
+use std.lib.sys;
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+if (Sys.OS == "Windows") {
+    print("SKIP: --check subprocess test is POSIX-oriented");
+    exit(0);
+}
+
+let exe = Sys.argv()[0];
+
+let good = process.exec_file(exe, ["--check", "tests/integration/check_good.txt"]);
+assertEq(good, 0, "--check accepts a well-typed file");
+
+let bad = process.exec_file(exe, ["--check", "tests/integration/check_bad.txt"]);
+assertEq(bad, 65, "--check rejects a type error with exit 65");
+
+let missing = process.exec_file(exe, ["--check", "tests/integration/no_such_fixture.txt"]);
+assertEq(missing, 74, "--check reports an unreadable file with exit 74");
+
+print("ALL CHECK-FLAG TESTS PASSED");

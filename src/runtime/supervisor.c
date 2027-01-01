@@ -55,12 +55,12 @@ void initSupervisor(void) {
     printf("[Supervisor] Initialized Autonomic Self-Healing Subsystem.\n");
 }
 
-void markSupervisorRoots(void) {
+void markSupervisorRoots(VM* pvm) {
     if (!initialized) return;
     ChildSpec* curr = rootSupervisor.children;
     while (curr != NULL) {
         if (curr->task != NULL) {
-            markObject((Obj*)curr->task);
+            markObject(pvm, (Obj*)curr->task);
         }
         curr = curr->next;
     }

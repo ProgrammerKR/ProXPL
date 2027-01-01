@@ -8,4 +8,6 @@ class Process {
     static func cpuCount() { return process.cpu_count(); }
     static func memoryUsage() { return process.memory_usage(); }
     static func exit(code) { return process.exit(code); }
+    static func execFile(program, args) { return process.exec_file(program, args); }
+    static func execOutput(program, args) { return process.exec_output(program, args); }
 }

@@ -250,7 +250,12 @@ static PxTokenType identifierType(Scanner *scanner) {
       }
     }
     break;
-  case 'H': return checkKeyword(scanner, 1, 5, "eader", TOKEN_UI_HEADER);
+  case 'H': {
+      size_t len = scanner->current - scanner->start;
+      if (len == 2 && scanner->start[1] >= '1' && scanner->start[1] <= '3')
+          return (PxTokenType)(TOKEN_UI_H1 + (scanner->start[1] - '1'));
+      return checkKeyword(scanner, 1, 5, "eader", TOKEN_UI_HEADER);
+  }
   case 'I':
     if (scanner->current - scanner->start > 1) {
       switch (scanner->start[1]) {
@@ -591,12 +596,16 @@ static PxTokenType identifierType(Scanner *scanner) {
               if (len == 5) return checkKeyword(scanner, 2, 3, "per", TOKEN_SUPER);
           }
           break;
+      case 'p': return checkKeyword(scanner, 2, 3, "awn", TOKEN_SPAWN);
       case 'y': return checkKeyword(scanner, 2, 2, "nc", TOKEN_SYNC);
       case 'w': return checkKeyword(scanner, 2, 4, "itch", TOKEN_SWITCH);
       }
     }
     break;
-  case 'P': return checkKeyword(scanner, 1, 2, "re", TOKEN_UI_PRE);
+  case 'P':
+    // Bare `P` is the paragraph component tag; `Pre` is TOKEN_UI_PRE.
+    if (scanner->current - scanner->start == 1) return TOKEN_UI_P;
+    return checkKeyword(scanner, 1, 2, "re", TOKEN_UI_PRE);
   case 'S':
     if (scanner->current - scanner->start > 1) {
       switch (scanner->start[1]) {
@@ -760,6 +769,8 @@ Token scanToken(Scanner *scanner) {
       return makeToken(scanner, TOKEN_MINUS_MINUS);
     if (match(scanner, '='))
       return makeToken(scanner, TOKEN_MINUS_EQUAL);
+    if (match(scanner, '>'))
+      return makeToken(scanner, TOKEN_ARROW); // `->` return annotation
     return makeToken(scanner, TOKEN_MINUS);
   case '+':
     if (match(scanner, '+'))

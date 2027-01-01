@@ -1,0 +1,73 @@
+// Shell-free execution tests: process.exec_file / process.exec_output
+// (std.native.process). Arguments must reach the child verbatim --
+// no shell interpretation of spaces or metacharacters.
+//
+// POSIX-oriented (/bin/echo, /bin/true, /bin/false, /bin/sh). The
+// runner skips this file on Windows (see tests/run_all_tests.sh).
+
+use std.native.process;
+use std.lib.process;
+
+func assert(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+func makeArgs(a, b) {
+    let args = [];
+    if (a != null) { list_push(args, a); }
+    if (b != null) { list_push(args, b); }
+    return args;
+}
+
+// --- exec_output: basic capture ---
+let out1 = process.exec_output("/bin/echo", makeArgs("hello", "world"));
+assert(out1 == "hello world\n", "exec_output captures echo stdout, got: " + to_string(out1));
+
+// --- exec_output: no args at all (null args value) ---
+let out2 = process.exec_output("/bin/echo", null);
+assert(out2 == "\n", "exec_output with null args prints bare newline");
+
+// --- exec_output: shell metacharacters are NOT interpreted ---
+let payload = "x; echo INJECTED $(touch /tmp/proxpl_pwned) `id` | cat > /tmp/proxpl_pwned2";
+let out3 = process.exec_output("/bin/echo", makeArgs(payload, null));
+assert(out3 == payload + "\n", "metacharacter payload passed verbatim (no shell), got: " + to_string(out3));
+
+// The echo above must not have created the marker files. /bin/test
+// exits 0 when the file exists, 1 otherwise -- use it via exec_file
+// (itself shell-free) to check.
+let markerCheck = process.exec_file("/bin/test", makeArgs("-f", "/tmp/proxpl_pwned"));
+assert(markerCheck == 1, "injection payload created no file (/tmp/proxpl_pwned absent)");
+let markerCheck2 = process.exec_file("/bin/test", makeArgs("-f", "/tmp/proxpl_pwned2"));
+assert(markerCheck2 == 1, "injection payload created no file (/tmp/proxpl_pwned2 absent)");
+
+// --- exec_file: exit codes pass through ---
+assert(process.exec_file("/bin/true", null) == 0, "exec_file(/bin/true) == 0");
+assert(process.exec_file("/bin/false", null) == 1, "exec_file(/bin/false) == 1");
+
+// Explicit shell invocation by the programmer still works when the
+// shell is the program being run, with arguments passed as argv.
+assert(process.exec_file("/bin/sh", makeArgs("-c", "exit 3")) == 3, "exec_file propagates child exit code 3");
+
+// --- exec_output: numeric tensor arguments are formatted ---
+let numOut = process.exec_output("/bin/echo", [42]);
+assert(numOut == "42\n", "tensor numeric arg formatted as 42, got: " + to_string(numOut));
+
+// --- Spawn failures yield null, not a crash or a fake success ---
+assert(process.exec_file("/nonexistent-program-xyz-123", null) == null, "exec_file of missing program returns null");
+assert(process.exec_output("/nonexistent-program-xyz-123", null) == null, "exec_output of missing program returns null");
+
+// --- Bad argument shapes yield null ---
+assert(process.exec_file(42, null) == null, "non-string program returns null");
+assert(process.exec_file("/bin/echo", 42) == null, "non-list args returns null");
+
+// --- std.lib.process passthroughs ---
+let viaLib = Process.execOutput("/bin/echo", makeArgs("via-lib", null));
+assert(viaLib == "via-lib\n", "Process.execOutput passthrough works");
+assert(Process.execFile("/bin/true", null) == 0, "Process.execFile passthrough works");
+
+print("ALL PROCESS EXEC TESTS PASSED");

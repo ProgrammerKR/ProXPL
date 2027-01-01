@@ -22,8 +22,8 @@ class LRUCache {
     
     func put(key, value) {
         if (this.cache[key] == null) {
-            if (length(this.order) >= this.capacity) {
-                let lru_key = this.order[length(this.order) - 1];
+            if (len(this.order) >= this.capacity) {
+                let lru_key = this.order[len(this.order) - 1];
                 this.cache[lru_key] = null; // Evict
                 // Remove from order (simplified)
             }

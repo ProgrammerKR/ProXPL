@@ -285,8 +285,8 @@ int loadPXBC(const char *path, Chunk *out) {
 
     chunk_init(out);
     if (code_len) {
-        out->code = ALLOCATE(uint8_t, code_len);
-        out->lines = ALLOCATE(int, code_len);
+        out->code = ALLOCATE(&vm, uint8_t, code_len);
+        out->lines = ALLOCATE(&vm, int, code_len);
         if (!out->code || !out->lines) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
         memset(out->lines, 0, sizeof(int) * code_len);
         if (fread(out->code,1,code_len,f) != code_len) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
@@ -334,10 +334,10 @@ int loadPXBC(const char *path, Chunk *out) {
                 shift += 7;
             }
             if (len > (uint64_t)INT_MAX - 1) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
-            char *chars = ALLOCATE(char, (size_t)len + 1);
+            char *chars = ALLOCATE(&vm, char, (size_t)len + 1);
             if (!chars) { freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
             if (len) {
-                if (fread(chars,1,(size_t)len,f) != (size_t)len) { FREE_ARRAY(char, chars, (size_t)len + 1); freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
+                if (fread(chars,1,(size_t)len,f) != (size_t)len) { FREE_ARRAY(&vm, char, chars, (size_t)len + 1); freeChunk(out); vm.nextGC = savedNextGC; fclose(f); return -1; }
             }
             chars[len] = '\0';
             v = OBJ_VAL(takeString(chars, (int)len));

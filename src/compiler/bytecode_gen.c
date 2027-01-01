@@ -62,6 +62,14 @@ typedef struct {
     Compiler* compiler;
     Chunk* chunk; 
     bool hadError;
+    // >0 while generating statements inside a STMT_CONTEXT_DECL
+    // body: layers there register into the context below them on
+    // the stack; at depth 0 a layer is top-level and binds its
+    // name as a global instead.
+    int contextDepth;
+    // REPL only: emit OP_PRINT instead of OP_POP for top-level
+    // expression statements so bare expressions echo their value.
+    bool exprAsPrint;
 } BytecodeGen;
 
 // --- Forward Declarations ---
@@ -198,14 +206,39 @@ static void addLocal(BytecodeGen* gen, const char* name) {
     local->isCaptured = false;
 }
 
-static uint8_t makeConstantByte(BytecodeGen* gen, Value value, int line) {
-    int constant = addConstant(gen->chunk, value);
-    if (constant > 255) {
-        fprintf(stderr, "Error at line %d: Too many constants in one chunk (max 256).\n", line);
+// Emit a constant-pool index operand for a single-byte-index
+// opcode (`shortOp`), upgrading to its long twin (`longOp`)
+// with a 3-byte little-endian index when the pool index exceeds
+// 255. This lifts the old 256-constants-per-chunk ceiling for
+// every name/closure-operand opcode (OP_DEFINE_GLOBAL and
+// friends), matching OP_CONSTANT_LONG's 24-bit capacity.
+static int emitConstOpIdx(BytecodeGen* gen, OpCode shortOp, OpCode longOp,
+                          int constant, int line) {
+    if (gen->hadError) return -1;
+    if (constant > 0xffffff) {
+        fprintf(stderr, "Error at line %d: Constant pool exceeded 24-bit limit.\n", line);
         gen->hadError = true;
-        return 0;
+        return -1;
     }
-    return (uint8_t)constant;
+    if (constant > 255) {
+        writeChunk(gen->chunk, (uint8_t)longOp, line);
+        writeChunk(gen->chunk, constant & 0xff, line);
+        writeChunk(gen->chunk, (constant >> 8) & 0xff, line);
+        writeChunk(gen->chunk, (constant >> 16) & 0xff, line);
+    } else {
+        writeChunk(gen->chunk, (uint8_t)shortOp, line);
+        writeChunk(gen->chunk, (uint8_t)constant, line);
+    }
+    return constant;
+}
+
+// Add `value` to the constant pool and emit it as an operand
+// for `shortOp`/`longOp` (see emitConstOpIdx).
+static int emitConstOp(BytecodeGen* gen, OpCode shortOp, OpCode longOp,
+                       Value value, int line) {
+    if (gen->hadError) return -1;
+    int constant = addConstant(gen->chunk, value);
+    return emitConstOpIdx(gen, shortOp, longOp, constant, line);
 }
 
 static void emitConstant(BytecodeGen* gen, Value value, int line) {
@@ -237,6 +270,39 @@ static void emitInt(BytecodeGen* gen, int value, int line) {
     emitByte(gen, (uint8_t)((value >> 8) & 0xff), line);
     emitByte(gen, (uint8_t)((value >> 16) & 0xff), line);
     emitByte(gen, (uint8_t)((value >> 24) & 0xff), line);
+}
+
+// True when a list literal nests uniformly (every sublist at a
+// given depth has the same element count and depth), i.e. it can
+// be a tensor. Ragged literals such as [[1, 2], [3]] are ordinary
+// lists and must not be promoted to tensors (which errored).
+static bool tensorShapeInfo(Expr* expr, int* leaves, int* depth) {
+    if (expr->type != EXPR_LIST) {
+        *leaves = 1;
+        *depth = 0;
+        return true;
+    }
+    ExprList* els = expr->as.list.elements;
+    int n = els ? els->count : 0;
+    if (n == 0) {
+        *leaves = 0;
+        *depth = 1;
+        return true;
+    }
+    int childLeaves = 0, childDepth = 0;
+    for (int i = 0; i < n; i++) {
+        int l, d;
+        if (!tensorShapeInfo(els->items[i], &l, &d)) return false;
+        if (i == 0) {
+            childLeaves = l;
+            childDepth = d;
+        } else if (l != childLeaves || d != childDepth) {
+            return false;
+        }
+    }
+    *leaves = childLeaves * n;
+    *depth = childDepth + 1;
+    return true;
 }
 
 static int emitTensorElementsCounted(BytecodeGen* gen, Expr* expr) {
@@ -356,6 +422,7 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
             else if (strcmp(expr->as.binary.operator, ">") == 0) writeChunk(gen->chunk, OP_GREATER, expr->line);
             else if (strcmp(expr->as.binary.operator, ">=") == 0) writeChunk(gen->chunk, OP_GREATER_EQUAL, expr->line);
             else if (strcmp(expr->as.binary.operator, "%") == 0) writeChunk(gen->chunk, OP_MODULO, expr->line);
+            else if (strcmp(expr->as.binary.operator, "**") == 0) writeChunk(gen->chunk, OP_POWER, expr->line);
             else if (strcmp(expr->as.binary.operator, "&") == 0) writeChunk(gen->chunk, OP_BIT_AND, expr->line);
             else if (strcmp(expr->as.binary.operator, "|") == 0) writeChunk(gen->chunk, OP_BIT_OR, expr->line);
             else if (strcmp(expr->as.binary.operator, "^") == 0) writeChunk(gen->chunk, OP_BIT_XOR, expr->line);
@@ -382,9 +449,7 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
                 writeChunk(gen->chunk, (uint8_t)arg, expr->line);
             } else {
                  Value nameVal = OBJ_VAL(copyString(expr->as.variable.name, strlen(expr->as.variable.name)));
-                 uint8_t nameConst = makeConstantByte(gen, nameVal, expr->line);
-                 writeChunk(gen->chunk, OP_GET_GLOBAL, expr->line);
-                 writeChunk(gen->chunk, nameConst, expr->line);
+                 emitConstOp(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, nameVal, expr->line);
             }
             break;
         }
@@ -421,9 +486,7 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
                 writeChunk(gen->chunk, (uint8_t)arg, expr->line);
             } else {
                 Value nameVal = OBJ_VAL(copyString(expr->as.assign.name, strlen(expr->as.assign.name)));
-                uint8_t nameConst = makeConstantByte(gen, nameVal, expr->line);
-                writeChunk(gen->chunk, OP_SET_GLOBAL, expr->line);
-                writeChunk(gen->chunk, nameConst, expr->line);
+                emitConstOp(gen, OP_SET_GLOBAL, OP_SET_GLOBAL_LONG, nameVal, expr->line);
             }
             break;
         }
@@ -510,18 +573,14 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
         case EXPR_GET: {
             genExpr(gen, expr->as.get.object);
             Value nameVal = OBJ_VAL(copyString(expr->as.get.name, strlen(expr->as.get.name)));
-            uint8_t nameConst = makeConstantByte(gen, nameVal, expr->line);
-            writeChunk(gen->chunk, OP_GET_PROPERTY, expr->line);
-            writeChunk(gen->chunk, nameConst, expr->line);
+            emitConstOp(gen, OP_GET_PROPERTY, OP_GET_PROPERTY_LONG, nameVal, expr->line);
             break;
         }
         case EXPR_SET: {
             genExpr(gen, expr->as.set.object); // Object 
             genExpr(gen, expr->as.set.value);  // Value
             Value nameVal = OBJ_VAL(copyString(expr->as.set.name, strlen(expr->as.set.name)));
-            uint8_t nameConst = makeConstantByte(gen, nameVal, expr->line);
-            writeChunk(gen->chunk, OP_SET_PROPERTY, expr->line);
-            writeChunk(gen->chunk, nameConst, expr->line);
+            emitConstOp(gen, OP_SET_PROPERTY, OP_SET_PROPERTY_LONG, nameVal, expr->line);
             break;
         }
         case EXPR_INDEX: {
@@ -552,8 +611,14 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
              }
 
              if (isTensor) {
-                 emitTensorConstruction(gen, expr);
-                 break;
+                 int tensorLeaves = 0, tensorDepth = 0;
+                 if (tensorShapeInfo(expr, &tensorLeaves, &tensorDepth)) {
+                     emitTensorConstruction(gen, expr);
+                     break;
+                 }
+                 // Ragged nested literal (e.g. [[1, 2], [3]]):
+                 // an ordinary list, not a tensor. Fall through
+                 // to regular list emission below.
              }
              
              // Emit code to build the list
@@ -574,6 +639,96 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
              writeChunk(gen->chunk, OP_BUILD_LIST, expr->line);
              emitByte(gen, (uint8_t)count, expr->line); // Arg: number of elements
              break;
+        }
+        case EXPR_SAFE_GET: {
+            genExpr(gen, expr->as.safe_get.object);
+            writeChunk(gen->chunk, OP_DUP, expr->line);
+            writeChunk(gen->chunk, OP_JUMP_IF_NIL, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int nilJump = gen->chunk->count - 2;
+            Value nameVal = OBJ_VAL(copyString(expr->as.safe_get.name, strlen(expr->as.safe_get.name)));
+            emitConstOp(gen, OP_GET_PROPERTY, OP_GET_PROPERTY_LONG, nameVal, expr->line);
+            writeChunk(gen->chunk, OP_JUMP, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int endJump = gen->chunk->count - 2;
+            int patchNil = gen->chunk->count - nilJump - 2;
+            gen->chunk->code[nilJump] = (patchNil >> 8) & 0xff;
+            gen->chunk->code[nilJump + 1] = patchNil & 0xff;
+            writeChunk(gen->chunk, OP_POP, expr->line);
+            writeChunk(gen->chunk, OP_NIL, expr->line);
+            int patchEnd = gen->chunk->count - endJump - 2;
+            gen->chunk->code[endJump] = (patchEnd >> 8) & 0xff;
+            gen->chunk->code[endJump + 1] = patchEnd & 0xff;
+            break;
+        }
+        case EXPR_SAFE_INDEX: {
+            genExpr(gen, expr->as.safe_index.target);
+            writeChunk(gen->chunk, OP_DUP, expr->line);
+            writeChunk(gen->chunk, OP_JUMP_IF_NIL, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int nilJump = gen->chunk->count - 2;
+            genExpr(gen, expr->as.safe_index.index);
+            writeChunk(gen->chunk, OP_GET_INDEX, expr->line);
+            writeChunk(gen->chunk, OP_JUMP, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int endJump = gen->chunk->count - 2;
+            int patchNil = gen->chunk->count - nilJump - 2;
+            gen->chunk->code[nilJump] = (patchNil >> 8) & 0xff;
+            gen->chunk->code[nilJump + 1] = patchNil & 0xff;
+            writeChunk(gen->chunk, OP_POP, expr->line);
+            writeChunk(gen->chunk, OP_NIL, expr->line);
+            int patchEnd = gen->chunk->count - endJump - 2;
+            gen->chunk->code[endJump] = (patchEnd >> 8) & 0xff;
+            gen->chunk->code[endJump + 1] = patchEnd & 0xff;
+            break;
+        }
+        case EXPR_SAFE_INVOKE: {
+            genExpr(gen, expr->as.safe_invoke.object);
+            writeChunk(gen->chunk, OP_DUP, expr->line);
+            writeChunk(gen->chunk, OP_JUMP_IF_NIL, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int nilJump = gen->chunk->count - 2;
+            Value nameVal = OBJ_VAL(copyString(expr->as.safe_invoke.name, strlen(expr->as.safe_invoke.name)));
+            emitConstOp(gen, OP_GET_PROPERTY, OP_GET_PROPERTY_LONG, nameVal, expr->line);
+            int argCount = 0;
+            if (expr->as.safe_invoke.arguments) {
+                argCount = expr->as.safe_invoke.arguments->count;
+                if (argCount > 255) {
+                    fprintf(stderr, "Error at line %d: Can't have more than 255 arguments.\n", expr->line);
+                    gen->hadError = true;
+                    break;
+                }
+                for (int i = 0; i < argCount; i++) {
+                    genExpr(gen, expr->as.safe_invoke.arguments->items[i]);
+                }
+            }
+            writeChunk(gen->chunk, OP_CALL, expr->line);
+            writeChunk(gen->chunk, (uint8_t)argCount, expr->line);
+            writeChunk(gen->chunk, OP_JUMP, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int endJump = gen->chunk->count - 2;
+            int patchNil = gen->chunk->count - nilJump - 2;
+            gen->chunk->code[nilJump] = (patchNil >> 8) & 0xff;
+            gen->chunk->code[nilJump + 1] = patchNil & 0xff;
+            writeChunk(gen->chunk, OP_POP, expr->line);
+            writeChunk(gen->chunk, OP_NIL, expr->line);
+            int patchEnd = gen->chunk->count - endJump - 2;
+            gen->chunk->code[endJump] = (patchEnd >> 8) & 0xff;
+            gen->chunk->code[endJump + 1] = patchEnd & 0xff;
+            break;
+        }
+        case EXPR_COALESCE: {
+            genExpr(gen, expr->as.coalesce.left);
+            writeChunk(gen->chunk, OP_DUP, expr->line);
+            writeChunk(gen->chunk, OP_JUMP_IF_NOT_NIL, expr->line);
+            writeChunk(gen->chunk, 0xff, 0); writeChunk(gen->chunk, 0xff, 0);
+            int endJump = gen->chunk->count - 2;
+            writeChunk(gen->chunk, OP_POP, expr->line);
+            genExpr(gen, expr->as.coalesce.right);
+            int patchEnd = gen->chunk->count - endJump - 2;
+            gen->chunk->code[endJump] = (patchEnd >> 8) & 0xff;
+            gen->chunk->code[endJump + 1] = patchEnd & 0xff;
+            break;
         }
         case EXPR_DICTIONARY: {
              int count = 0;
@@ -628,9 +783,22 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
                 Value emptyStr = OBJ_VAL(copyString("", 0));
                 emitConstant(gen, emptyStr, expr->line);
             } else {
-                genExpr(gen, parts->items[0]);
-                for (int i = 1; i < parts->count; i++) {
+                // A template literal is always a string: seed
+                // with "" and stringify each part through the
+                // to_string builtin, so a lone interpolation
+                // (${1 + 2}) yields "3" and composite values
+                // (lists, tensors, instances) render exactly as
+                // print/to_string render them. (Raw OP_ADD on a
+                // tensor operand would take the tensor-arithmetic
+                // path instead of stringifying.)
+                Value emptyStr = OBJ_VAL(copyString("", 0));
+                emitConstant(gen, emptyStr, expr->line);
+                Value toStringName = OBJ_VAL(copyString("to_string", 9));
+                for (int i = 0; i < parts->count; i++) {
+                    emitConstOp(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, toStringName, expr->line);
                     genExpr(gen, parts->items[i]);
+                    writeChunk(gen->chunk, OP_CALL, expr->line);
+                    emitByte(gen, 1, expr->line);
                     writeChunk(gen->chunk, OP_ADD, expr->line);
                 }
             }
@@ -658,9 +826,7 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
             }
             ObjFunction* function = endCompiler(gen, false);
             Value funcVal = OBJ_VAL(function);
-            uint8_t funcConst = makeConstantByte(gen, funcVal, expr->line);
-            writeChunk(gen->chunk, OP_CLOSURE, expr->line);
-            writeChunk(gen->chunk, funcConst, expr->line);
+            emitConstOp(gen, OP_CLOSURE, OP_CLOSURE_LONG, funcVal, expr->line);
             for (int i = 0; i < function->upvalueCount; i++) {
                 writeChunk(gen->chunk, funcCompiler.upvalues[i].isLocal ? 1 : 0, expr->line);
                 writeChunk(gen->chunk, funcCompiler.upvalues[i].index, expr->line);
@@ -699,9 +865,7 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
                  }
 
                  Value nameVal = OBJ_VAL(copyString(methodName, strlen(methodName)));
-                 uint8_t nameConst = makeConstantByte(gen, nameVal, expr->line);
-                 writeChunk(gen->chunk, OP_GET_SUPER, expr->line);
-                 writeChunk(gen->chunk, nameConst, expr->line);
+                 emitConstOp(gen, OP_GET_SUPER, OP_GET_SUPER_LONG, nameVal, expr->line);
              } else {
                  fprintf(stderr, "Cannot use 'super' outside of a method.\n");
                  gen->hadError = true;
@@ -743,15 +907,67 @@ static void genExpr(BytecodeGen* gen, Expr* expr) {
              break;
          }
          case EXPR_CRYPTO:
-         case EXPR_ACTOR_SEND:
-         case EXPR_ACTOR_REQUEST:
          default:
              writeChunk(gen->chunk, OP_NIL, expr->line);
-             break; 
+             break;
+         case EXPR_ACTOR_SEND:
+         case EXPR_ACTOR_REQUEST: {
+             // Stack: [receiver, message]. A bare identifier
+             // message (counter ! Increment) is a message tag, not
+             // a variable reference, so it compiles to its name as
+             // a string constant; any other expression form is
+             // evaluated as a payload value. Send and request share
+             // the stack layout; the VM distinguishes them only in
+             // error wording (see actorDispatch).
+             Expr* message = expr->type == EXPR_ACTOR_SEND
+                                 ? expr->as.actor_send.message
+                                 : expr->as.actor_request.message;
+             Expr* receiver = expr->type == EXPR_ACTOR_SEND
+                                  ? expr->as.actor_send.receiver
+                                  : expr->as.actor_request.receiver;
+             genExpr(gen, receiver);
+             if (message && message->type == EXPR_VARIABLE) {
+                 Value tagVal = OBJ_VAL(copyString(message->as.variable.name,
+                                                   (int)strlen(message->as.variable.name)));
+                 int tagConst = addConstant(gen->chunk, tagVal);
+                 emitConstOpIdx(gen, OP_CONSTANT, OP_CONSTANT_LONG, tagConst, expr->line);
+             } else {
+                 genExpr(gen, message);
+             }
+             writeChunk(gen->chunk,
+                        expr->type == EXPR_ACTOR_SEND ? OP_ACTOR_SEND : OP_ACTOR_REQUEST,
+                        expr->line);
+             break;
+         }
     }
 }
 
 // Helper to generate function code
+// Append `this.<field> = <initializer>` expression statements
+// for every instance field with an initializer in items,
+// moving each initializer expr out of its field stmt (which is
+// nulled so AST ownership stays single). With nilFill, fields
+// without initializers get an explicit null assignment
+// (actor semantics); without it they are left unset (class
+// semantics: reading an unset field is an error).
+static void appendFieldInitAssignments(StmtList* body, StmtList* items, bool nilFill) {
+    if (!items) return;
+    for (int i = 0; i < items->count; i++) {
+        Stmt* field = items->items[i];
+        if (field->type != STMT_VAR_DECL || field->as.var_decl.isStatic) continue;
+        Expr* value = field->as.var_decl.initializer;
+        if (!value) {
+            if (!nilFill) continue;
+            value = createLiteralExpr(NIL_VAL, field->line, 0);
+        } else {
+            field->as.var_decl.initializer = NULL; // moved into the assignment
+        }
+        Expr* setExpr = createSetExpr(createThisExpr(field->line, 0),
+                                      field->as.var_decl.name, value, field->line, 0);
+        appendStmt(body, createExpressionStmt(setExpr, field->line, 0));
+    }
+}
+
 static void genFunction(BytecodeGen* gen, Stmt* stmt, bool defineVar) {
     genFunctionWithRole(gen, stmt, defineVar, !defineVar);
 }
@@ -800,9 +1016,7 @@ static void genFunctionWithRole(BytecodeGen* gen, Stmt* stmt, bool defineVar, bo
     
     // Emit Closure
     Value funcVal = OBJ_VAL(function);
-    uint8_t funcConst = makeConstantByte(gen, funcVal, stmt->line);
-    writeChunk(gen->chunk, OP_CLOSURE, stmt->line);
-    writeChunk(gen->chunk, funcConst, stmt->line);
+    emitConstOp(gen, OP_CLOSURE, OP_CLOSURE_LONG, funcVal, stmt->line);
     for (int i = 0; i < function->upvalueCount; i++) {
         writeChunk(gen->chunk, funcCompiler.upvalues[i].isLocal ? 1 : 0, stmt->line);
         writeChunk(gen->chunk, funcCompiler.upvalues[i].index, stmt->line);
@@ -813,9 +1027,7 @@ static void genFunctionWithRole(BytecodeGen* gen, Stmt* stmt, bool defineVar, bo
             addLocal(gen, stmt->as.func_decl.name); 
         } else {
             Value nameVal = OBJ_VAL(copyString(stmt->as.func_decl.name, strlen(stmt->as.func_decl.name)));
-            uint8_t nameConst = makeConstantByte(gen, nameVal, stmt->line);
-            writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-            writeChunk(gen->chunk, nameConst, stmt->line);
+            emitConstOp(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameVal, stmt->line);
         }
     }
 }
@@ -861,15 +1073,13 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                 addLocal(gen, stmt->as.var_decl.name);
             } else {
                 Value nameVal = OBJ_VAL(copyString(stmt->as.var_decl.name, strlen(stmt->as.var_decl.name)));
-                uint8_t nameConst = makeConstantByte(gen, nameVal, stmt->line);
-                writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                writeChunk(gen->chunk, nameConst, stmt->line);
+                emitConstOp(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameVal, stmt->line);
             }
             break;
         }
         case STMT_EXPRESSION: {
             genExpr(gen, stmt->as.expression.expression);
-            writeChunk(gen->chunk, OP_POP, stmt->line);
+            writeChunk(gen->chunk, gen->exprAsPrint ? OP_PRINT : OP_POP, stmt->line);
             break;
         }
         case STMT_PRINT: {
@@ -909,9 +1119,7 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                 addLocal(gen, stmt->as.extern_decl.name);
             } else {
                 Value nameVal = OBJ_VAL(copyString(stmt->as.extern_decl.name, strlen(stmt->as.extern_decl.name)));
-                uint8_t nameConst = makeConstantByte(gen, nameVal, stmt->line);
-                writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                writeChunk(gen->chunk, nameConst, stmt->line);
+                emitConstOp(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameVal, stmt->line);
             }
             break;
         }
@@ -933,9 +1141,7 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                 addLocal(gen, stmt->as.tensor_decl.name);
             } else {
                 Value nameVal = OBJ_VAL(copyString(stmt->as.tensor_decl.name, strlen(stmt->as.tensor_decl.name)));
-                uint8_t nameConst = makeConstantByte(gen, nameVal, stmt->line);
-                writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                writeChunk(gen->chunk, nameConst, stmt->line);
+                emitConstOp(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameVal, stmt->line);
             }
             break;
         }
@@ -1220,10 +1426,15 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             int endIp = gen->chunk->count;
             int handlerIp = gen->chunk->count;
 
-            // Pop error string pushed by runtimeError handler dispatch
-            writeChunk(gen->chunk, OP_POP, stmt->line);
-
+            // The handler dispatch pushed the exception value;
+            // bind it to the recovery variable when declared
+            // (mirrors OP_CATCH + addLocal in try/catch), else pop.
             beginScope(gen);
+            if (stmt->as.resilient.recovery_var) {
+                addLocal(gen, stmt->as.resilient.recovery_var);
+            } else {
+                writeChunk(gen->chunk, OP_POP, stmt->line);
+            }
             if (stmt->as.resilient.recoveryBody) {
                 for (int i=0; i < stmt->as.resilient.recoveryBody->count; i++) {
                     genStmt(gen, stmt->as.resilient.recoveryBody->items[i]);
@@ -1236,6 +1447,11 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             gen->chunk->code[skipRecoveryJump+1] = patchSkip & 0xff;
 
             addExceptionHandlerWithDepth(gen->chunk, startIp, endIp, handlerIp, entryDepth);
+            break;
+        }
+        case STMT_THROW: {
+            genExpr(gen, stmt->as.throw_stmt.value);
+            writeChunk(gen->chunk, OP_THROW, stmt->line);
             break;
         }
         case STMT_TRY_CATCH: {
@@ -1300,17 +1516,15 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                      char* mod = stmt->as.use_decl.modules->items[i];
                      Value modVal = OBJ_VAL(copyString(mod, strlen(mod)));
                      int modConst = addConstant(gen->chunk, modVal);
-                     writeChunk(gen->chunk, OP_USE, stmt->line);
-                     writeChunk(gen->chunk, (uint8_t)modConst, stmt->line);
+                     emitConstOpIdx(gen, OP_USE, OP_USE_LONG, modConst, stmt->line);
                  }
              }
              break;
         }
         case STMT_CLASS_DECL: {
             Value nameVal = OBJ_VAL(copyString(stmt->as.class_decl.name, strlen(stmt->as.class_decl.name)));
-            uint8_t nameConst = makeConstantByte(gen, nameVal, stmt->line);
-            writeChunk(gen->chunk, OP_CLASS, stmt->line);
-            writeChunk(gen->chunk, nameConst, stmt->line);
+            int nameConst = addConstant(gen->chunk, nameVal);
+            emitConstOpIdx(gen, OP_CLASS, OP_CLASS_LONG, nameConst, stmt->line);
             
             int classLocalSlot = -1;
             bool isLocalClass = (gen->compiler->scopeDepth > 0);
@@ -1318,8 +1532,7 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                  addLocal(gen, stmt->as.class_decl.name);
                  classLocalSlot = gen->compiler->localCount - 1;
             } else {
-                 writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                 writeChunk(gen->chunk, nameConst, stmt->line);
+                 emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
             }
             
             bool hasSuperclass = (stmt->as.class_decl.superclass != NULL);
@@ -1329,12 +1542,32 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                      writeChunk(gen->chunk, OP_GET_LOCAL, stmt->line);
                      writeChunk(gen->chunk, (uint8_t)classLocalSlot, stmt->line);
                 } else {
-                     writeChunk(gen->chunk, OP_GET_GLOBAL, stmt->line);
-                     writeChunk(gen->chunk, nameConst, stmt->line);
+                     emitConstOpIdx(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, nameConst, stmt->line);
                 }
                 writeChunk(gen->chunk, OP_INHERIT, stmt->line);
                 beginScope(gen);
                 addLocal(gen, "super");
+            }
+
+            // Instance field initializers (`let y = 42;` in a
+            // class body) were silently dropped before: the
+            // var-decl is skipped in the loop below, so reads
+            // failed with "Undefined property". They now run as
+            // this.<field> assignments at the front of init
+            // (synthesized when the class has no explicit init).
+            Stmt* initMethod = NULL;
+            bool hasFieldInits = false;
+            if (stmt->as.class_decl.methods) {
+                for (int i = 0; i < stmt->as.class_decl.methods->count; i++) {
+                    Stmt* m = stmt->as.class_decl.methods->items[i];
+                    if (m->type == STMT_VAR_DECL && !m->as.var_decl.isStatic &&
+                        m->as.var_decl.initializer) {
+                        hasFieldInits = true;
+                    } else if (m->type == STMT_FUNC_DECL && m->as.func_decl.name &&
+                               strcmp(m->as.func_decl.name, "init") == 0) {
+                        initMethod = m;
+                    }
+                }
             }
 
             // Methods
@@ -1343,10 +1576,20 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                      writeChunk(gen->chunk, OP_GET_LOCAL, stmt->line);
                      writeChunk(gen->chunk, (uint8_t)classLocalSlot, stmt->line);
                 } else {
-                     writeChunk(gen->chunk, OP_GET_GLOBAL, stmt->line);
-                     writeChunk(gen->chunk, nameConst, stmt->line);
+                     emitConstOpIdx(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, nameConst, stmt->line);
                 }
                 
+                if (hasFieldInits && !initMethod) {
+                    StmtList* initBody = createStmtList();
+                    appendFieldInitAssignments(initBody, stmt->as.class_decl.methods, false);
+                    Stmt* initFn = createFuncDeclStmt("init", createStringList(), initBody,
+                                                      false, ACCESS_PUBLIC, false, false, NULL, NULL, NULL, stmt->line, 0);
+                    genFunction(gen, initFn, false);
+                    freeStmt(initFn);
+                    Value mNameVal = OBJ_VAL(copyString("init", 4));
+                    emitConstOp(gen, OP_METHOD, OP_METHOD_LONG, mNameVal, stmt->line);
+                }
+
                 for (int i=0; i < stmt->as.class_decl.methods->count; i++) {
                      Stmt* methodStmt = stmt->as.class_decl.methods->items[i];
                      if (methodStmt->type == STMT_VAR_DECL) {
@@ -1354,21 +1597,49 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                               writeChunk(gen->chunk, OP_DUP, methodStmt->line);
                               genExpr(gen, methodStmt->as.var_decl.initializer);
                               Value fNameVal = OBJ_VAL(copyString(methodStmt->as.var_decl.name, strlen(methodStmt->as.var_decl.name)));
-                              uint8_t fNameConst = makeConstantByte(gen, fNameVal, methodStmt->line);
-                              writeChunk(gen->chunk, OP_SET_PROPERTY, methodStmt->line);
-                              writeChunk(gen->chunk, fNameConst, methodStmt->line);
+                              emitConstOp(gen, OP_SET_PROPERTY, OP_SET_PROPERTY_LONG, fNameVal, methodStmt->line);
                               writeChunk(gen->chunk, OP_POP, methodStmt->line); // pop the returned value of SET_PROPERTY
                          }
                          continue;
                      }
                      
-                     // Pass false to not define local/global var, just leave closure on stack
-                     genFunction(gen, methodStmt, false);
+                     if (hasFieldInits && methodStmt == initMethod) {
+                         // Emit the user's init with field
+                         // assignments prepended. Body items move
+                         // into a new list (original body nulled);
+                         // params are borrowed from the user stmt.
+                         StmtList* merged = createStmtList();
+                         appendFieldInitAssignments(merged, stmt->as.class_decl.methods, false);
+                         StmtList* userBody = methodStmt->as.func_decl.body;
+                         if (userBody) {
+                             for (int j = 0; j < userBody->count; j++) {
+                                 appendStmt(merged, userBody->items[j]);
+                             }
+                             userBody->count = 0; // items moved out
+                         }
+                         methodStmt->as.func_decl.body = NULL;
+                         // Free the emptied shell list itself
+                         // (its items moved into merged above);
+                         // leaving it to the nulled pointer leaks
+                         // the list struct + items array.
+                         free(userBody->items);
+                         free(userBody);
+                         Stmt* shell = createFuncDeclStmt("init", methodStmt->as.func_decl.params, merged,
+                                                          methodStmt->as.func_decl.isAsync,
+                                                          methodStmt->as.func_decl.access,
+                                                          methodStmt->as.func_decl.isStatic,
+                                                          methodStmt->as.func_decl.isAbstract,
+                                                          NULL, NULL, NULL, methodStmt->line, 0);
+                         genFunction(gen, shell, false);
+                         shell->as.func_decl.params = NULL; // borrowed
+                         freeStmt(shell);
+                     } else {
+                         // Pass false to not define local/global var, just leave closure on stack
+                         genFunction(gen, methodStmt, false);
+                     }
                      
                      Value mNameVal = OBJ_VAL(copyString(methodStmt->as.func_decl.name, strlen(methodStmt->as.func_decl.name)));
-                     uint8_t mNameConst = makeConstantByte(gen, mNameVal, methodStmt->line);
-                     writeChunk(gen->chunk, OP_METHOD, methodStmt->line);
-                     writeChunk(gen->chunk, mNameConst, methodStmt->line);
+                     emitConstOp(gen, OP_METHOD, OP_METHOD_LONG, mNameVal, methodStmt->line);
                 }
                 writeChunk(gen->chunk, OP_POP, stmt->line); // Pop class
             }
@@ -1381,38 +1652,33 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
         case STMT_INTERFACE_DECL: {
             Value nameVal = OBJ_VAL(copyString(stmt->as.interface_decl.name, strlen(stmt->as.interface_decl.name)));
             int nameConst = addConstant(gen->chunk, nameVal);
-            writeChunk(gen->chunk, OP_INTERFACE, stmt->line);
-            writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+            emitConstOpIdx(gen, OP_INTERFACE, OP_INTERFACE_LONG, nameConst, stmt->line);
             
              // Define
             if (gen->compiler->scopeDepth > 0) {
                  addLocal(gen, stmt->as.interface_decl.name);
             } else {
-                 writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                 writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+                 emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
             }
             break;
         }
         case STMT_TRAIT_DECL: {
             Value nameVal = OBJ_VAL(copyString(stmt->as.trait_decl.name, strlen(stmt->as.trait_decl.name)));
             int nameConst = addConstant(gen->chunk, nameVal);
-            writeChunk(gen->chunk, OP_TRAIT, stmt->line);
-            writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+            emitConstOpIdx(gen, OP_TRAIT, OP_TRAIT_LONG, nameConst, stmt->line);
             
              // Define
             if (gen->compiler->scopeDepth > 0) {
                  addLocal(gen, stmt->as.trait_decl.name);
             } else {
-                 writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                 writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+                 emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
             }
             
             // Methods
             if (stmt->as.trait_decl.methods) {
                 // Load trait for methods
                 if (gen->compiler->scopeDepth == 0) {
-                     writeChunk(gen->chunk, OP_GET_GLOBAL, stmt->line);
-                     writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+                     emitConstOpIdx(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, nameConst, stmt->line);
                 } else {
                      writeChunk(gen->chunk, OP_GET_LOCAL, stmt->line);
                      writeChunk(gen->chunk, (uint8_t)(gen->compiler->localCount - 1), stmt->line);
@@ -1425,8 +1691,7 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                      Stmt* methodStmt = stmt->as.trait_decl.methods->items[i];
                      Value mNameVal = OBJ_VAL(copyString(methodStmt->as.func_decl.name, strlen(methodStmt->as.func_decl.name)));
                      int mNameConst = addConstant(gen->chunk, mNameVal);
-                     writeChunk(gen->chunk, OP_METHOD, stmt->line);
-                     writeChunk(gen->chunk, (uint8_t)mNameConst, stmt->line);
+                     emitConstOpIdx(gen, OP_METHOD, OP_METHOD_LONG, mNameConst, stmt->line);
                 }
                 writeChunk(gen->chunk, OP_POP, stmt->line); // Pop trait
             }
@@ -1435,31 +1700,31 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
         case STMT_CONTEXT_DECL: {
             Value nameVal = OBJ_VAL(copyString(stmt->as.context_decl.name, strlen(stmt->as.context_decl.name)));
             int nameConst = addConstant(gen->chunk, nameVal);
-            writeChunk(gen->chunk, OP_CONTEXT, stmt->line);
-            writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+            emitConstOpIdx(gen, OP_CONTEXT, OP_CONTEXT_LONG, nameConst, stmt->line);
             
-            // Generate layers
+            // Generate layers (OP_LAYER finds the context below
+            // on the stack and registers into it).
             StmtList* layers = stmt->as.context_decl.layers;
             if (layers) {
+                gen->contextDepth++;
                 for (int i = 0; i < layers->count; i++) {
                     genStmt(gen, layers->items[i]);
                 }
+                gen->contextDepth--;
             }
             
             // Define context
             if (gen->compiler->scopeDepth > 0) {
                 addLocal(gen, stmt->as.context_decl.name);
             } else {
-                writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+                emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
             }
             break;
         }
         case STMT_LAYER_DECL: {
             Value nameVal = OBJ_VAL(copyString(stmt->as.layer_decl.name, strlen(stmt->as.layer_decl.name)));
             int nameConst = addConstant(gen->chunk, nameVal);
-            writeChunk(gen->chunk, OP_LAYER, stmt->line);
-            writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+            emitConstOpIdx(gen, OP_LAYER, OP_LAYER_LONG, nameConst, stmt->line);
             
             // Generate methods
             StmtList* methods = stmt->as.layer_decl.methods;
@@ -1469,13 +1734,19 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                     Stmt* methodStmt = methods->items[i];
                     Value mNameVal = OBJ_VAL(copyString(methodStmt->as.func_decl.name, strlen(methodStmt->as.func_decl.name)));
                     int mNameConst = addConstant(gen->chunk, mNameVal);
-                    writeChunk(gen->chunk, OP_METHOD, methodStmt->line);
-                    writeChunk(gen->chunk, (uint8_t)mNameConst, methodStmt->line);
+                    emitConstOpIdx(gen, OP_METHOD, OP_METHOD_LONG, mNameConst, methodStmt->line);
                 }
             }
             
-            // Pop layer (Context already has it if OP_LAYER adds it)
-            writeChunk(gen->chunk, OP_POP, stmt->line);
+            if (gen->contextDepth > 0) {
+                // OP_LAYER already registered the layer in the
+                // context below it; just pop the stack copy.
+                writeChunk(gen->chunk, OP_POP, stmt->line);
+            } else {
+                // Top-level layer: bind its name so `activate`
+                // statements can find it (OP_DEFINE_GLOBAL pops).
+                emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
+            }
             break;
         }
         case STMT_ACTIVATE: {
@@ -1495,8 +1766,7 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
         case STMT_INTENT_DECL: {
             Value nameVal = OBJ_VAL(copyString(stmt->as.intent_decl.name, strlen(stmt->as.intent_decl.name)));
             int nameConst = addConstant(gen->chunk, nameVal);
-            writeChunk(gen->chunk, OP_INTENT, stmt->line);
-            writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+            emitConstOpIdx(gen, OP_INTENT, OP_INTENT_LONG, nameConst, stmt->line);
             
             // Param count
             int paramCount = stmt->as.intent_decl.params ? stmt->as.intent_decl.params->count : 0;
@@ -1505,15 +1775,14 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             if (gen->compiler->scopeDepth > 0) {
                  addLocal(gen, stmt->as.intent_decl.name);
             } else {
-                 writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                 writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+                 emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
             }
             break;
         }
 
         case STMT_RESOLVER_DECL: {
             Value nameVal = OBJ_VAL(copyString(stmt->as.resolver_decl.name, strlen(stmt->as.resolver_decl.name)));
-            uint8_t nameConst = makeConstantByte(gen, nameVal, stmt->line);
+            int nameConst = addConstant(gen->chunk, nameVal);
             
             Value targetVal = OBJ_VAL(copyString(stmt->as.resolver_decl.targetIntent, strlen(stmt->as.resolver_decl.targetIntent)));
             int targetConst = addConstant(gen->chunk, targetVal);
@@ -1528,6 +1797,28 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
 
             beginScope(gen);
             
+            // Pattern positions become handler parameters
+            // (positional locals), mirroring funcDecl handling.
+            // Literal positions get a placeholder local so binder
+            // slots stay aligned with argument positions.
+            ExprList *patterns = stmt->as.resolver_decl.patterns;
+            if (patterns) {
+                for (int i = 0; i < patterns->count; i++) {
+                    Expr *pat = patterns->items[i];
+                    if (funcCompiler.function->arity >= 255) {
+                        fprintf(stderr, "Error at line %d: Can't have more than 255 parameters.\n", stmt->line);
+                        gen->hadError = true;
+                        break;
+                    }
+                    funcCompiler.function->arity++;
+                    if (pat && pat->type == EXPR_VARIABLE) {
+                        addLocal(gen, pat->as.variable.name);
+                    } else {
+                        addLocal(gen, "");
+                    }
+                }
+            }
+            
             if (stmt->as.resolver_decl.body) {
                  for (int i=0; i < stmt->as.resolver_decl.body->count; i++) {
                     genStmt(gen, stmt->as.resolver_decl.body->items[i]);
@@ -1535,44 +1826,140 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             }
             ObjFunction* function = endCompiler(gen, false);
             Value funcVal = OBJ_VAL(function);
-            uint8_t funcConst = makeConstantByte(gen, funcVal, stmt->line);
-            writeChunk(gen->chunk, OP_CLOSURE, stmt->line);
-            writeChunk(gen->chunk, funcConst, stmt->line);
+            emitConstOp(gen, OP_CLOSURE, OP_CLOSURE_LONG, funcVal, stmt->line);
             for (int i = 0; i < function->upvalueCount; i++) {
                 writeChunk(gen->chunk, funcCompiler.upvalues[i].isLocal ? 1 : 0, stmt->line);
                 writeChunk(gen->chunk, funcCompiler.upvalues[i].index, stmt->line);
             }
             
             // Emit Resolver instruction
-            writeChunk(gen->chunk, OP_RESOLVER, stmt->line);
-            writeChunk(gen->chunk, nameConst, stmt->line);
+            emitConstOpIdx(gen, OP_RESOLVER, OP_RESOLVER_LONG, nameConst, stmt->line);
             emitInt(gen, targetConst, stmt->line); // Operand: targetIntent
+            // Resolver patterns: count, then per position either 0
+            // (binder) or constantIndex+1 (literal matched by value).
+            {
+                int patCount = patterns ? patterns->count : 0;
+                emitInt(gen, patCount, stmt->line);
+                for (int i = 0; i < patCount; i++) {
+                    Expr *pat = patterns->items[i];
+                    if (pat && pat->type == EXPR_LITERAL) {
+                        int ci = addConstant(gen->chunk, pat->as.literal.value);
+                        emitInt(gen, ci + 1, stmt->line);
+                    } else {
+                        emitInt(gen, 0, stmt->line);
+                    }
+                }
+            }
             
             if (gen->compiler->scopeDepth > 0) {
                  addLocal(gen, stmt->as.resolver_decl.name);
             } else {
-                 writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
-                 writeChunk(gen->chunk, nameConst, stmt->line);
+                 emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
             }
             break;
         }
 
-        case STMT_ACTOR_DECL:
+        case STMT_ACTOR_DECL: {
+            // Actors compile onto the class machinery: the actor
+            // name binds a class, instances are created by calling
+            // it, field initializers run in a synthesized init
+            // method, and receive handlers become methods named
+            // receive$<Tag> / receive$type:<Type> / receive$* that
+            // OP_ACTOR_SEND / OP_ACTOR_REQUEST dispatch to.
+            Value nameVal = OBJ_VAL(copyString(stmt->as.actor_decl.name, strlen(stmt->as.actor_decl.name)));
+            int nameConst = addConstant(gen->chunk, nameVal);
+            emitConstOpIdx(gen, OP_CLASS, OP_CLASS_LONG, nameConst, stmt->line);
+
+            int classLocalSlot = -1;
+            bool isLocalClass = (gen->compiler->scopeDepth > 0);
+            if (isLocalClass) {
+                 addLocal(gen, stmt->as.actor_decl.name);
+                 classLocalSlot = gen->compiler->localCount - 1;
+            } else {
+                 emitConstOpIdx(gen, OP_DEFINE_GLOBAL, OP_DEFINE_GLOBAL_LONG, nameConst, stmt->line);
+            }
+
+            // Load the class so methods can be attached.
+            if (isLocalClass) {
+                 writeChunk(gen->chunk, OP_GET_LOCAL, stmt->line);
+                 writeChunk(gen->chunk, (uint8_t)classLocalSlot, stmt->line);
+            } else {
+                 emitConstOpIdx(gen, OP_GET_GLOBAL, OP_GET_GLOBAL_LONG, nameConst, stmt->line);
+            }
+
+            // Synthesized init: this.<field> = <initializer|null>
+            // per declared field. Initializer exprs are moved out
+            // of the field stmts (which are nulled) into this body.
+            {
+                StmtList* initBody = createStmtList();
+                appendFieldInitAssignments(initBody, stmt->as.actor_decl.fields, true);
+                Stmt* initFn = createFuncDeclStmt("init", createStringList(), initBody,
+                                                  false, ACCESS_PUBLIC, false, false, NULL, NULL, NULL, stmt->line, 0);
+                genFunction(gen, initFn, false);
+                freeStmt(initFn);
+                Value mNameVal = OBJ_VAL(copyString("init", 4));
+                emitConstOp(gen, OP_METHOD, OP_METHOD_LONG, mNameVal, stmt->line);
+            }
+
+            // Receive handlers -> methods (see actorDispatch).
+            StmtList* receives = stmt->as.actor_decl.receives;
+            if (receives) {
+                for (int i = 0; i < receives->count; i++) {
+                    Stmt* recv = receives->items[i];
+                    ReceiveStmt* r = &recv->as.receive_stmt;
+                    StringList* params = createStringList();
+                    char mName[512];
+                    if (r->messageVar) {
+                        appendString(params, r->messageVar);
+                        if (r->messageType && strcmp(r->messageType, "any") != 0) {
+                            snprintf(mName, sizeof(mName), "receive$type:%s", r->messageType);
+                        } else {
+                            snprintf(mName, sizeof(mName), "receive$*");
+                        }
+                    } else {
+                        snprintf(mName, sizeof(mName), "receive$%s",
+                                 r->messageType ? r->messageType : "");
+                    }
+                    Stmt* fn = createFuncDeclStmt(mName, params, r->body,
+                                                  false, ACCESS_PUBLIC, false, false, NULL, NULL, NULL, recv->line, 0);
+                    genFunction(gen, fn, false);
+                    // Body is borrowed from the receive stmt; detach
+                    // it before freeing the synthesized shell.
+                    fn->as.func_decl.body = NULL;
+                    freeStmt(fn);
+                    Value mNameVal = OBJ_VAL(copyString(mName, (int)strlen(mName)));
+                    emitConstOp(gen, OP_METHOD, OP_METHOD_LONG, mNameVal, recv->line);
+                }
+            }
+
+            writeChunk(gen->chunk, OP_POP, stmt->line); // Pop class
+            break;
+        }
+
         case STMT_RECEIVE:
-            // Stubs for future opcode implementations
+            // Only reachable if a receive block escapes the actor
+            // parser checks; the parser rejects those. No-op here.
             break;
             
         default: break;
     }
 }
 
+bool generateBytecodeEx(StmtList* statements, ObjFunction* function, bool exprAsPrint);
+
 bool generateBytecode(StmtList* statements, ObjFunction* function) {
+    return generateBytecodeEx(statements, function, false);
+}
+
+bool generateBytecodeEx(StmtList* statements, ObjFunction* function, bool exprAsPrint) {
     BytecodeGen gen;
     Compiler compiler;
     
     gen.compiler = &compiler;
     gen.chunk = &function->chunk;
     gen.hadError = false;
+    gen.contextDepth = 0;
+    gen.exprAsPrint = exprAsPrint;
     
     compiler.enclosing = NULL;
     compiler.function = function; 

@@ -1,0 +1,88 @@
+// Regression tests for list comprehensions.
+//
+// [value for var in iterable if cond] desugars in the parser to
+// an immediately-invoked lambda, so comprehensions work in any
+// expression position (call arguments, nested comprehensions,
+// inside functions) without disturbing surrounding slots. The
+// loop variable is scoped to the comprehension, and string
+// iteration yields one-character strings.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertListEq(actual, expected, message) {
+    if (to_string(actual) == to_string(expected)) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+let xs = [1, 2, 3, 4];
+assertListEq([x * 2 for x in xs], [2, 4, 6, 8], "basic transform");
+assertListEq([x for x in xs if x > 2], [3, 4], "if filter");
+assertListEq([x for x in xs if x > 99], [], "filter excludes everything");
+assertListEq([q for q in []], [], "empty iterable");
+assertListEq([i * i for i in [0, 1, 2, 3]], [0, 1, 4, 9], "squares");
+assertListEq([len(r) for r in [[1], [2, 3]]], [1, 2], "value expression over rows");
+assertListEq([[y for y in row] for row in [[1, 2], [3]]], [[1, 2], [3]],
+             "nested comprehension over ragged rows");
+assertListEq([x for x in [[1, 2], [3, 4]]], [[1, 2], [3, 4]],
+             "elements are sublists");
+
+// Strings iterate by character; indexing a string yields a
+// one-character string.
+assertListEq([c for c in "ab"], ["a", "b"], "string iteration yields characters");
+assertListEq(["ab"[0], "ab"[1]], ["a", "b"], "string indexing");
+assertEq("xyz"[2], "z", "string index");
+
+// Value expressions see outer scope; the loop variable does not
+// leak or clobber outer bindings.
+let base = 100;
+assertListEq([base + x for x in [1, 2]], [101, 102], "value sees outer locals");
+
+let x = 99;
+let ys = [x for x in [7, 8]];
+assertListEq(ys, [7, 8], "comprehension binds loop variable");
+assertEq(x, 99, "outer variable unchanged after comprehension");
+
+// Inside a function, locals declared before and after survive.
+func calc() {
+    let a = 10;
+    let r = [v + a for v in [1, 2, 3]];
+    let b = 20;
+    return r[1] + a + b;
+}
+assertEq(calc(), 42, "comprehension inside function preserves locals");
+
+// Comprehensions in argument position (after other temporaries)
+// and as index targets.
+func add2(a, b) { return a + b; }
+assertEq(add2(10, [v for v in [5, 6]][1]), 16, "comprehension as second argument");
+assertEq(len([v for v in xs if v > 1]), 3, "comprehension as call argument");
+assertListEq([xs, [9 for q in [1]]], [[1, 2, 3, 4], [9]], "comprehension inside list literal");
+
+// Element values are arbitrary expressions.
+assertListEq([to_string(v) for v in [1, 2]], ["1", "2"], "element type follows value");
+assertListEq([v > 2 ? "big" : "small" for v in [1, 5]], ["small", "big"], "ternary element");
+let rows = [{"n": 1}, {"n": 2}];
+assertListEq([r.n for r in rows], [1, 2], "value uses dict dot access");
+
+// Closures created in the value capture their iteration's variable.
+let fs = [func() { return q; } for q in [10, 20]];
+assertEq(fs[0](), 10, "closure captures first iteration");
+assertEq(fs[1](), 20, "closure captures second iteration");
+
+// Tensor rows (uniform numeric literals are tensors) iterate
+// through the same indexed access as lists.
+let grid = [[1, 2], [3, 4]];
+assertListEq([row[0] for row in grid], [1, 3], "iterate tensor rows via index");
+
+print("All comprehension tests passed.");

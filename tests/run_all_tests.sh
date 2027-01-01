@@ -140,12 +140,47 @@ run_prox_test() {
         return 0
     fi
 
-    if [[ "${test_name}" == "ffi_test.prox" ]] && [[ "${OSTYPE:-}" != "msys"* && "${OSTYPE:-}" != "win32"* && "${OSTYPE:-}" != "cygwin"* ]]; then
-        echo -e "  [${YELLOW}SKIP${NC}] ${category_name}/${test_name} (Windows-only FFI test)"
+    # ffi_test.prox is platform-branched (msvcrt / libc) and its
+    # extern declarations resolve at runtime via dlopen. It runs
+    # whenever the binary was built with libffi (CMake always when
+    # found; Makefile auto-detects ffi.h). Stub builds contain the
+    # "FFI not enabled in this build" diagnostic string; real builds
+    # do not (that printf lives in the #ifndef USE_LIBFFI branch).
+    if [[ "${test_name}" == "ffi_test.prox" ]] && grep -a -q "FFI not enabled in this build" "${PROXPL_BIN}" 2>/dev/null; then
+        echo -e "  [${YELLOW}SKIP${NC}] ${category_name}/${test_name} (FFI disabled: built without libffi)"
         SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
         return 0
     fi
 
+
+    # test_net_http.prox needs its loopback HTTP fixture: launch
+    # the Python echo server, capture its ephemeral port, and pass
+    # it as argv[2]. Without python3 the test is skipped, never
+    # silently passed.
+    local http_port="" http_port_file="" http_server_pid=""
+    if [[ "${test_name}" == "test_net_http.prox" ]]; then
+        if command -v python3 &>/dev/null; then
+            http_port_file="$(mktemp)"
+            python3 "${ROOT_DIR}/tests/integration/http_echo_server.py" > "${http_port_file}" 2>/dev/null &
+            http_server_pid=$!
+            for _ in $(seq 1 50); do
+                [ -s "${http_port_file}" ] && break
+                sleep 0.1
+            done
+            http_port="$(cat "${http_port_file}" 2>/dev/null)"
+            if [[ -z "${http_port}" ]]; then
+                echo -e "  [${YELLOW}SKIP${NC}] ${category_name}/${test_name} (HTTP fixture did not start)"
+                SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
+                kill ${http_server_pid} 2>/dev/null || true
+                rm -f "${http_port_file}"
+                return 0
+            fi
+        else
+            echo -e "  [${YELLOW}SKIP${NC}] ${category_name}/${test_name} (python3 fixture unavailable)"
+            SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
+            return 0
+        fi
+    fi
 
     local output=""
     local exit_code=0
@@ -153,13 +188,19 @@ run_prox_test() {
     # Run test with 10-second timeout (providing newline to stdin so interactive input() does not hang)
     set +e
     if command -v timeout &>/dev/null; then
-        output="$(printf "\n" | timeout 10s "${PROXPL_BIN}" "${test_file}" 2>&1)"
+        output="$(printf "\n" | timeout 10s "${PROXPL_BIN}" "${test_file}" ${http_port} 2>&1)"
         exit_code=$?
     else
-        output="$(printf "\n" | "${PROXPL_BIN}" "${test_file}" 2>&1)"
+        output="$(printf "\n" | "${PROXPL_BIN}" "${test_file}" ${http_port} 2>&1)"
         exit_code=$?
     fi
     set -e
+
+    if [[ -n "${http_server_pid}" ]]; then
+        kill ${http_server_pid} 2>/dev/null || true
+        wait ${http_server_pid} 2>/dev/null || true
+        rm -f "${http_port_file}"
+    fi
 
     if [[ ${exit_code} -eq 0 ]]; then
         echo -e "  [${GREEN}PASS${NC}] ${category_name}/${test_name}"
@@ -208,6 +249,49 @@ run_suite() {
     done
 }
 
+
+# --- REPL session test (tests/repl/) ---
+# Feeds a fixed session (multi-line submissions, bare-expression
+# echo, auto-semicolon) to the REPL and diffs the transcript,
+# prompts included, against the frozen expectation.
+run_repl_test() {
+    local input_file="${ROOT_DIR}/tests/repl/input.txt"
+    local expected_file="${ROOT_DIR}/tests/repl/expected.txt"
+    if [[ ! -f "${input_file}" || ! -f "${expected_file}" ]]; then
+        return 0
+    fi
+
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+
+    if [[ -z "${PROXPL_BIN}" ]]; then
+        echo -e "  [${YELLOW}SKIP${NC}] repl/session (no binary)"
+        SKIPPED_TESTS=$((SKIPPED_TESTS + 1))
+        return 0
+    fi
+
+    local out_file
+    out_file="$(mktemp)"
+    local rc=0
+    timeout 15 "${PROXPL_BIN}" < "${input_file}" > "${out_file}" 2>&1 || rc=$?
+
+    if [[ ${rc} -eq 0 ]] && diff -q "${expected_file}" "${out_file}" >/dev/null 2>&1; then
+        echo -e "  [${GREEN}PASS${NC}] repl/session"
+        PASSED_TESTS=$((PASSED_TESTS + 1))
+    else
+        echo -e "  [${RED}FAIL${NC}] repl/session (exit code: ${rc} or transcript mismatch)"
+        FAILED_TESTS=$((FAILED_TESTS + 1))
+        FAILED_LIST+=("repl/session")
+        echo -e "${RED}--- Transcript Diff (expected vs actual) ---${NC}"
+        diff "${expected_file}" "${out_file}" 2>&1 | head -n 20 | sed 's/^/    /'
+        echo -e "${RED}------------------------------------------${NC}"
+        if ${STOP_ON_FAILURE}; then
+            echo -e "\n${RED}Stopped on first failure (--quick mode)${NC}"
+            exit 1
+        fi
+    fi
+    rm -f "${out_file}"
+}
+
 # --- Banner ---
 echo -e "${BOLD}======================================================${NC}"
 echo -e "${BOLD}            ProXPL Automated Test Suite               ${NC}"
@@ -225,6 +309,7 @@ case "${CATEGORY}" in
         ;;
     integration)
         run_suite "${ROOT_DIR}/tests/integration" "Integration & Stdlib Tests"
+        run_repl_test
         ;;
     iop)
         run_suite "${ROOT_DIR}/tests/iop" "Intent / Context / ASR Tests"
@@ -246,6 +331,7 @@ case "${CATEGORY}" in
     all)
         run_suite "${ROOT_DIR}/tests/language" "1. Language Core Tests"
         run_suite "${ROOT_DIR}/tests/integration" "2. Integration & Stdlib Tests"
+        run_repl_test
         run_suite "${ROOT_DIR}/tests/iop" "3. Intent / Context / ASR Tests"
         run_suite "${ROOT_DIR}/tests/misc" "4. Miscellaneous Tests"
         run_suite "${ROOT_DIR}/tests/repro" "5. Regression Tests"

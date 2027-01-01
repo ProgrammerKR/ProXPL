@@ -1,8 +1,8 @@
 // Basic Matrix transformations using arrays
 
 func transpose(matrix) {
-    let rows = length(matrix);
-    let cols = length(matrix[0]);
+    let rows = len(matrix);
+    let cols = len(matrix[0]);
     
     let result = [];
     for (let i = 0; i < cols; i = i + 1) {

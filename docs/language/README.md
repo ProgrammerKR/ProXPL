@@ -13,5 +13,5 @@ Complete language guides, specifications, and references.
 
 ---
 
-**Status**: Stable (v1.6.5, spec updated)
+**Status**: Stable (v1.7.0, spec updated)
 **Note**: See [`docs/IMPLEMENTATION_STATUS.md`](../IMPLEMENTATION_STATUS.md) and [`FEATURE_STATUS.md`](../../FEATURE_STATUS.md) for feature implementation details.

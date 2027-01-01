@@ -1,0 +1,90 @@
+// Regression tests for safe navigation (?.) and null
+// coalescing (??).
+//
+// ?. short-circuits only a null receiver: property access,
+// indexing, and method calls yield null instead of running.
+// A missing property on a non-null receiver still errors,
+// exactly like plain `.`. ?? yields its right operand only
+// when the left is null — 0, "", and false pass through.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
+}
+
+class Box {
+    func init(v) { this.v = v; }
+    func get() { return this.v; }
+    func add(n) { return this.v + n; }
+}
+
+let b = Box(7);
+let none = null;
+
+assertEq(b?.v, 7, "safe property on instance");
+assertEq(b?.get(), 7, "safe method call on instance");
+assertEq(b?.add(3), 10, "safe method call with argument");
+assertTrue(none?.v == null, "safe property on null is null");
+assertTrue(none?.get() == null, "safe call on null is null");
+assertTrue(none?.add(3) == null, "safe call with args on null is null");
+assertTrue(none?.a?.b == null, "chained safe access on null");
+assertTrue(none?.[0] == null, "safe index on null");
+
+// Arguments of a safe call are not evaluated on a null receiver.
+let calls = {"n": 0};
+func side() {
+    calls.n = calls.n + 1;
+    return 1;
+}
+let skipped = none?.add(side());
+assertEq(calls.n, 0, "safe call skips argument evaluation on null");
+assertTrue(skipped == null, "skipped safe call is null");
+let evaluated = b?.add(side());
+assertEq(calls.n, 1, "safe call evaluates arguments on non-null");
+assertEq(evaluated, 8, "safe call result with evaluated argument");
+
+// Safe navigation does not swallow errors on non-null receivers.
+let msg = "";
+try {
+    let z = b?.missing;
+} catch (e) {
+    msg = e;
+}
+assertEq(msg, "Undefined property 'missing'.", "missing property on instance still errors");
+
+// Indexing.
+let xs = [10, 20];
+assertEq(xs?.[0], 10, "safe index on list zero");
+assertEq(xs?.[1], 20, "safe index on list one");
+
+// Dictionaries: missing keys read as null, so ?. and ?? compose.
+let d = {"a": 5};
+assertEq(d?.a, 5, "safe property on dict");
+assertEq(d?.missing ?? "fb", "fb", "missing dict key coalesces");
+
+// Null coalescing.
+assertEq(none?.v ?? "anon", "anon", "coalesce after safe access");
+assertEq(b?.v ?? 0, 7, "coalesce keeps non-null left");
+assertEq(null ?? "x", "x", "coalesce null literal");
+assertEq(0 ?? 9, 0, "zero is not null");
+assertEq("" ?? "x", "", "empty string is not null");
+assertEq(false ?? true, false, "false is not null");
+assertEq(null ?? null ?? 3, 3, "coalesce chains");
+assertEq(null ?? 1 + 2, 3, "coalesce binds looser than +");
+assertEq(true ? null ?? "t" : "f", "t", "coalesce inside ternary branch");
+assertEq(null ?? false || true, true, "coalesce inside logical expression");
+
+print("All safe navigation tests passed.");

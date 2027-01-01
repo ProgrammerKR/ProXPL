@@ -2,7 +2,7 @@
 # Complete build system for the C-based ProXPL interpreter
 
 CC = gcc
-CFLAGS = -Wall -Wextra -std=c99 -O2 -I../include -I. -Ipxcf/include -Ipxcf/src
+CFLAGS = -Wall -Wextra -std=c99 -O2 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -I../include -I. -Ipxcf/include -Ipxcf/src
 LDFLAGS = -lm
 TARGET = prox
 SRCDIR = .
@@ -10,6 +10,7 @@ INCDIR = ../include
 OBJDIR = obj
 
 # All source files
+# NOTE: protos/vm_register.c is a standalone prototype with its own main(); excluded from the link.
 SOURCES = main.c \
           compiler/lexer/scanner.c \
           compiler/parser/ast.c \
@@ -29,7 +30,6 @@ SOURCES = main.c \
           prm/builder.c \
           prm/manifest.c \
           prm/commands/cmd_core.c \
-          protos/vm_register.c \
           proxpl_api.c \
           runtime/chunk.c \
           runtime/compiler.c \
@@ -80,6 +80,7 @@ SOURCES = main.c \
           utils/file_utils.c \
           vm/bytecode.c \
           vm/disasm.c \
+          vm/verifier.c \
           vm/vm_core_opt.c \
           vm/vm_dispatch.c
 

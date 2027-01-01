@@ -149,3 +149,7 @@ test_output.txt
 # ============================================
 preprocessed_vm.c
 build_asan/
+prox
+proxpl
+prox.exe
+proxpl.exe

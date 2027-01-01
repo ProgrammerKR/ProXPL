@@ -1,29 +1,135 @@
-// ProXPL Concurrency Core Tests
-// Verify Lexer and Parser can parse these new constructs without error.
+// Concurrency integration tests (synchronous actors/channels).
+//
+// The runtime dispatches actor messages and channel operations
+// synchronously (no fibers or threads): correctness here means
+// state changes are visible in order, actors and channels
+// compose into pipelines, and misuse (full/empty channels,
+// unhandled messages) raises catchable errors instead of
+// deadlocking. This replaces the original parse-only stub.
 
-// Stub actor for testing
-class Worker {
-    let id;
-
-    func init() {
-        this.id = 0;
-    }
-
-    func handle(msg) {
-        print("Worker received: " + to_string(msg));
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
     }
 }
 
-func testConcurrencySyntax() {
-    let worker = Worker();
-
-    // Test comptime expression
-    let c = comptime {
-        return 42;
-    };
-    print("Comptime value: " + to_string(c));
-
-    print("Concurrency syntax test completed.");
+func assertTrue(condition, message) {
+    if (condition) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message);
+        exit(1);
+    }
 }
 
-testConcurrencySyntax();
+func assertListEq(actual, expected, message) {
+    if (to_string(actual) == to_string(expected)) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+// --- Actor pipeline: a spawned accumulator consumes numbers ---
+actor Accumulator {
+    let total = 0;
+    let seen = 0;
+
+    receive(n: number) {
+        this.total = this.total + n;
+        this.seen = this.seen + 1;
+    }
+
+    receive GetTotal: int { return this.total; }
+    receive GetSeen: int { return this.seen; }
+}
+
+let acc = spawn Accumulator();
+for (let i = 1; i <= 4; i = i + 1) {
+    acc ! (i);
+}
+assertEq(acc ? GetTotal, 10, "spawned accumulator sums 1..4");
+assertEq(acc ? GetSeen, 4, "accumulator counted messages");
+
+// --- Channel pipeline: fill, drain in FIFO order ---
+let pipe = Channel(3);
+pipe ! 1;
+pipe ! 2;
+pipe ! 3;
+let doubled = [(pipe ? "next") * 2, (pipe ? "next") * 2, (pipe ? "next") * 2];
+assertListEq(doubled, [2, 4, 6], "channel FIFO pipeline transforms in order");
+assertEq(chan_len(pipe), 0, "pipeline channel drained");
+
+// A comprehension can drain a channel directly.
+let drain2 = Channel(2);
+drain2 ! "x";
+drain2 ! "y";
+let drained = [(drain2 ? "n") for q in [1, 2]];
+assertListEq(drained, ["x", "y"], "comprehension drains channel in order");
+
+// --- Actor + channel cooperation: channel feeds an actor ---
+actor Relay {
+    let last = "";
+    receive(msg: string) { this.last = msg; }
+    receive GetLast: string { return this.last; }
+}
+
+let wire = Channel(2);
+let relay = Relay();
+wire ! "hello";
+relay ! (wire ? "take");
+assertEq(relay ? GetLast, "hello", "value flows channel to actor");
+assertEq(chan_len(wire), 0, "wire drained after relay");
+
+// --- Misuse is catchable, never a hang ---
+let tiny = Channel(1);
+tiny ! 1;
+let fullMsg = "";
+try {
+    tiny ! 2;
+} catch (e) {
+    fullMsg = e;
+}
+assertEq(fullMsg, "Channel full (capacity 1): synchronous send cannot block.",
+         "full channel send errors");
+
+let emptyMsg = "";
+try {
+    let first = tiny ? "x";
+    let second = tiny ? "x";
+} catch (e) {
+    emptyMsg = e;
+}
+assertEq(emptyMsg, "Channel empty: synchronous receive cannot block.",
+         "empty channel receive errors");
+
+// --- Unhandled actor messages raise; handled ones still land ---
+actor Picky {
+    let hits = 0;
+    receive(n: number) { this.hits = this.hits + 1; }
+    receive GetHits: int { return this.hits; }
+}
+
+let picky = Picky();
+let noHandlerMsg = "";
+try {
+    picky ! "text";
+} catch (e) {
+    noHandlerMsg = e;
+}
+assertTrue(noHandlerMsg != "", "unhandled message raises");
+assertEq(picky ? GetHits, 0, "rejected payload did not run the handler");
+picky ! 5;
+assertEq(picky ? GetHits, 1, "typed actor still receives numbers");
+
+// --- comptime still evaluates (kept from the original stub) ---
+let c = comptime {
+    return 42;
+};
+assertEq(c, 42, "comptime block evaluates");
+
+print("All concurrency tests passed.");

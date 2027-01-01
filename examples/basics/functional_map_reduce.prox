@@ -4,7 +4,7 @@
 
 func map(array, fn) {
     let result = [];
-    for (let i = 0; i < length(array); i = i + 1) {
+    for (let i = 0; i < len(array); i = i + 1) {
         push(result, fn(array[i]));
     }
     return result;
@@ -12,7 +12,7 @@ func map(array, fn) {
 
 func reduce(array, fn, initial) {
     let accumulator = initial;
-    for (let i = 0; i < length(array); i = i + 1) {
+    for (let i = 0; i < len(array); i = i + 1) {
         accumulator = fn(accumulator, array[i]);
     }
     return accumulator;
