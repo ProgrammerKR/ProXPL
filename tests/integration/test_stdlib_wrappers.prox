@@ -12,6 +12,8 @@
 use std.lib.json;
 use std.lib.process;
 use std.lib.collections;
+use std.lib.encoding;
+use std.lib.db;
 
 func assert(condition, message) {
     if (condition) {
@@ -46,5 +48,19 @@ assert(q.dequeue() == 10, "Queue dequeue works via standalone lib import");
 let nums = [3, 1, 2];
 Collections.sort(nums);
 assert(nums[0] == 1 && nums[1] == 2 && nums[2] == 3, "Collections.sort works via standalone lib import");
+
+// --- Encoding wrapper (was unparseable: `->` return syntax) ---
+// db.prox/encoding.prox used `func f(...) -> T` while the parser
+// only accepted colon returns, so both modules failed to load at
+// all. The scanner now tokenizes `->` and funcDecl accepts it.
+let enc = encoding.jsonEncode([1, 2]);
+assert(enc == "[1,2]", "encoding.jsonEncode serializes tensors (got: " + to_string(enc) + ")");
+let dec = encoding.jsonDecode("{\"a\": 1}");
+assert(dec != null && dec["a"] == 1, "encoding.jsonDecode parses objects via standalone lib import");
+assert(encoding.jsonEncode("a\nb") == "\"a\\nb\"", "encoding.jsonEncode escapes strings");
+
+// --- DB wrapper (also `->` syntax; native is a stub upstream) ---
+let conn = db.connect("test-connection");
+assert(conn != null, "db.connect is callable via standalone lib import");
 
 print("ALL STDLIB WRAPPER TESTS PASSED");

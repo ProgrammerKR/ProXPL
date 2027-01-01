@@ -599,7 +599,7 @@ static Stmt *operatorDecl(Parser *p, AccessLevel access, bool isStatic, bool isA
   }
 
   char* opReturnName = NULL;
-  if (match(p, 1, TOKEN_COLON)) {
+  if (match(p, 1, TOKEN_COLON) || match(p, 1, TOKEN_ARROW)) {
     if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
       opReturnName = tokenToString(advance(p));
       if (match(p, 1, TOKEN_LESS)) {
@@ -688,7 +688,10 @@ static Stmt *funcDecl(Parser *p, const char *kind, bool isAsync, AccessLevel acc
   // it (issue #40): the type checker builds the function's signature
   // from stmt->as.func_decl.returnType for structural checking.
   char* funcReturnName = NULL;
-  if (match(p, 1, TOKEN_COLON)) {
+  // Accept both spellings: `func f(): int` and `func f() -> int`.
+  // The `receive` syntax already accepts both, and std/lib files
+  // (db.prox, encoding.prox) were written with `->`.
+  if (match(p, 1, TOKEN_COLON) || match(p, 1, TOKEN_ARROW)) {
     if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
       funcReturnName = tokenToString(advance(p));
       if (match(p, 1, TOKEN_LESS)) {
