@@ -2290,6 +2290,74 @@ static char* unescapeStringLiteral(const char* start, int len, int* outLen) {
     if (outLen) *outLen = o;
     return out;
 }
+// [value for var in iterable if cond] desugars to an
+// immediately-invoked lambda (SPEC.md section 4.3):
+//   (func() {
+//     let $compr_iter = <iterable>;
+//     let $compr_result = [];
+//     let $compr_index = 0;
+//     while ($compr_index < len($compr_iter)) {
+//       let var = $compr_iter[$compr_index];
+//       $compr_index = $compr_index + 1;
+//       if (<cond>) { push($compr_result, value); }
+//     }
+//     return $compr_result;
+//   })()
+// The $-prefixed names cannot be written by users, so they never
+// collide with user variables, and the fresh lambda frame keeps
+// slot allocation independent of surrounding temporaries (which
+// a direct bytecode lowering inside arbitrary expressions
+// cannot guarantee).
+static Expr *buildListComprehension(Expr *value, const char *varName,
+                                    Expr *iterable, Expr *condition,
+                                    int line) {
+    const char *ITER = "$compr_iter";
+    const char *RESULT = "$compr_result";
+    const char *INDEX = "$compr_index";
+
+    StmtList *body = createStmtList();
+    appendStmt(body, createVarDeclStmt(ITER, iterable, false, false, 0, line, 0));
+    appendStmt(body, createVarDeclStmt(RESULT, createListExpr(createExprList(), line, 0), false, false, 0, line, 0));
+    appendStmt(body, createVarDeclStmt(INDEX, createLiteralExpr(NUMBER_VAL(0), line, 0), false, false, 0, line, 0));
+
+    ExprList *lenArgs = createExprList();
+    appendExpr(lenArgs, createVariableExpr(ITER, line, 0));
+    Expr *loopCond = createBinaryExpr(createVariableExpr(INDEX, line, 0), "<",
+        createCallExpr(createVariableExpr("len", line, 0), lenArgs, line, 0),
+        line, 0);
+
+    StmtList *loopBody = createStmtList();
+    appendStmt(loopBody, createVarDeclStmt(varName,
+        createIndexExpr(createVariableExpr(ITER, line, 0),
+                        createVariableExpr(INDEX, line, 0), line, 0),
+        false, false, 0, line, 0));
+    appendStmt(loopBody, createExpressionStmt(
+        createAssignExpr(INDEX,
+            createBinaryExpr(createVariableExpr(INDEX, line, 0), "+",
+                             createLiteralExpr(NUMBER_VAL(1), line, 0), line, 0),
+            line, 0), line, 0));
+
+    ExprList *pushArgs = createExprList();
+    appendExpr(pushArgs, createVariableExpr(RESULT, line, 0));
+    appendExpr(pushArgs, value);
+    Stmt *pushStmt = createExpressionStmt(
+        createCallExpr(createVariableExpr("push", line, 0), pushArgs, line, 0),
+        line, 0);
+    if (condition) {
+        StmtList *thenBody = createStmtList();
+        appendStmt(thenBody, pushStmt);
+        appendStmt(loopBody, createIfStmt(condition, createBlockStmt(thenBody, line, 0), NULL, line, 0));
+    } else {
+        appendStmt(loopBody, pushStmt);
+    }
+
+    appendStmt(body, createWhileStmt(loopCond, createBlockStmt(loopBody, line, 0), line, 0));
+    appendStmt(body, createReturnStmt(createVariableExpr(RESULT, line, 0), line, 0));
+
+    Expr *lambda = createLambdaExpr(createStringList(), body, line, 0);
+    return createCallExpr(lambda, createExprList(), line, 0);
+}
+
 static Expr *primary(Parser *p) {
   if (match(p, 1, TOKEN_SPAWN)) {
     // spawn <expr>: the runtime is synchronous, so this simply
@@ -2561,9 +2629,36 @@ static Expr *primary(Parser *p) {
     int startLine = previous(p).line;
     ExprList *elements = createExprList();
     if (!check(p, TOKEN_RIGHT_BRACKET)) {
-      do {
+      Expr *firstElement = expression(p);
+      if (match(p, 1, TOKEN_FOR)) {
+        int compLine = previous(p).line;
+        Token varTok;
+        if (check(p, TOKEN_IDENTIFIER)) {
+          varTok = advance(p);
+        } else {
+          parserError(p, "Expect loop variable name in comprehension.");
+          varTok = peek(p);
+        }
+        char *varName = tokenToString(varTok);
+        consume(p, TOKEN_IN, "Expect 'in' after the comprehension variable.");
+        Expr *iterable = expression(p);
+        Expr *condition = NULL;
+        if (match(p, 1, TOKEN_IF)) {
+          condition = expression(p);
+        }
+        if (check(p, TOKEN_FOR)) {
+          parserError(p, "Only one 'for' clause is supported in a comprehension; nest comprehensions instead.");
+        }
+        consume(p, TOKEN_RIGHT_BRACKET, "Expect ']' to close comprehension.");
+        Expr *compExpr = buildListComprehension(firstElement, varName, iterable, condition, compLine);
+        free(varName);
+        freeExprList(elements);
+        return compExpr;
+      }
+      appendExpr(elements, firstElement);
+      while (match(p, 1, TOKEN_COMMA)) {
         appendExpr(elements, expression(p));
-      } while (match(p, 1, TOKEN_COMMA));
+      }
     }
     consume(p, TOKEN_RIGHT_BRACKET, "Expect ']'.");
     
