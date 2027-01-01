@@ -116,7 +116,14 @@ $(TARGET): $(OBJDIR) $(OBJDIR)/.stamp $(OBJECTS)
 	@echo "Build complete: $(TARGET)"
 
 # Compile source files
-$(OBJDIR)/%.o: $(SRCDIR)/%.c
+# Every object depends on every project header: struct/enum layout
+# changes (e.g. adding a StmtType or a field to ObjResolver) must
+# rebuild ALL objects. Without this, stale objects silently
+# misinterpret shared structures (observed: phantom UI-transpiler
+# misfires after an enum insertion, because main.o still used the
+# old StmtType numbering). Coarse but correct; header edits are rare.
+HEADERS := $(wildcard include/*.h) $(wildcard src/*.h) $(wildcard src/*/*.h) $(wildcard src/*/*/*.h)
+$(OBJDIR)/%.o: $(SRCDIR)/%.c $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

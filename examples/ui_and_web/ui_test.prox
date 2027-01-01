@@ -1,4 +1,9 @@
-use UI;
+// NOTE: the UI dialect parses end to end and main.c transpiles
+// App declarations to a dist_<App>/ web bundle, but there is no
+// bytecode rendering yet: running this file generates dist output
+// and otherwise does nothing. `use UI` in older examples was also
+// wrong -- the module is std.ui (the parser's uiEnabled gate).
+use std.ui;
 
 App MyLibraryApp {
     State count = 0;

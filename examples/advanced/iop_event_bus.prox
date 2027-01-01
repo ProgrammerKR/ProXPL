@@ -5,7 +5,7 @@ intent LogEvent(message: string, level: string);
 intent ProcessData(payload: dict);
 
 resolver HandleLog(matches LogEvent(m, l)) {
-    print("[" + to_upper(l) + "] " + m);
+    print("[" + upper(l) + "] " + m);
 }
 
 resolver HandleData(matches ProcessData(p)) {

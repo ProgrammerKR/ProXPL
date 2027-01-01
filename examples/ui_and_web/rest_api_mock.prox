@@ -25,7 +25,7 @@ func main() {
     print(post_res);
     
     print("Simulating GET /invalid...");
-    let 404_res = RouteGet("/invalid");
-    print(404_res);
+    let notfound_res = RouteGet("/invalid");
+    print(notfound_res);
 }
 main();
