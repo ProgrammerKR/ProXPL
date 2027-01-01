@@ -345,14 +345,27 @@ void disasm_chunk(const Chunk *chunk) {
                 offset = simple_instruction("OP_IMPLEMENT", offset);
                 break;
             case OP_INTENT:
-            case OP_RESOLVER: {
-                const char* nm = (instruction == OP_INTENT) ? "OP_INTENT" : "OP_RESOLVER";
                 if (offset + 5 >= (size_t)chunk->count) {
-                    printf("%-16s <truncated>\n", nm);
+                    printf("%-16s <truncated>\n", "OP_INTENT");
                     offset = (size_t)chunk->count;
                 } else {
-                    printf("%-16s %4d\n", nm, chunk->code[offset + 1]);
+                    printf("%-16s %4d\n", "OP_INTENT", chunk->code[offset + 1]);
                     offset += 6;
+                }
+                break;
+            case OP_RESOLVER: {
+                if (offset + 9 >= (size_t)chunk->count) {
+                    printf("%-16s <truncated>\n", "OP_RESOLVER");
+                    offset = (size_t)chunk->count;
+                } else {
+                    uint32_t patCount = (uint32_t)chunk->code[offset + 6] |
+                        ((uint32_t)chunk->code[offset + 7] << 8) |
+                        ((uint32_t)chunk->code[offset + 8] << 16) |
+                        ((uint32_t)chunk->code[offset + 9] << 24);
+                    printf("%-16s %4d patterns=%u\n", "OP_RESOLVER",
+                           chunk->code[offset + 1], patCount);
+                    offset += 10 + (size_t)patCount * 4;
+                    if (offset > (size_t)chunk->count) offset = (size_t)chunk->count;
                 }
                 break;
             }

@@ -1,0 +1,59 @@
+// Regression tests for context-oriented layer overrides.
+//
+//   layer L { override func f(...) { ... } }   // top-level layer
+//   activate L { f(...) }                      // layer override wins
+//   context C { layer L { func f(...) } }      // declared layer
+//   activate C { f(...) }                      // context layers win
+//
+// Previously: `override` in a layer was a parse error; top-level
+// layers failed bytecode verification (OP_LAYER assumed a context
+// below it on the stack), never bound their name, and `activate`
+// rejected non-context values.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+func fetch_record(id) {
+    return "Encrypted " + to_string(id);
+}
+
+layer AuthenticatedAdmin {
+    override func fetch_record(id) {
+        return "Decrypted " + to_string(id);
+    }
+}
+
+assertEq(fetch_record(42), "Encrypted 42", "base function used outside layer");
+
+activate AuthenticatedAdmin {
+    assertEq(fetch_record(42), "Decrypted 42", "layer override wins inside activate");
+}
+
+assertEq(fetch_record(42), "Encrypted 42", "base function restored after activate");
+
+// Declared layers inside a context dispatch the same way.
+func who() {
+    return "base";
+}
+
+context Sec {
+    layer Admin {
+        func who() { return "admin-layer"; }
+    }
+}
+
+assertEq(who(), "base", "base used outside context");
+
+activate Sec {
+    assertEq(who(), "admin-layer", "context layer wins inside activate");
+}
+
+assertEq(who(), "base", "base restored after context");
+
+print("ALL LAYER OVERRIDE TESTS PASSED");

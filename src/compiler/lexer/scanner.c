@@ -250,7 +250,12 @@ static PxTokenType identifierType(Scanner *scanner) {
       }
     }
     break;
-  case 'H': return checkKeyword(scanner, 1, 5, "eader", TOKEN_UI_HEADER);
+  case 'H': {
+      size_t len = scanner->current - scanner->start;
+      if (len == 2 && scanner->start[1] >= '1' && scanner->start[1] <= '3')
+          return (PxTokenType)(TOKEN_UI_H1 + (scanner->start[1] - '1'));
+      return checkKeyword(scanner, 1, 5, "eader", TOKEN_UI_HEADER);
+  }
   case 'I':
     if (scanner->current - scanner->start > 1) {
       switch (scanner->start[1]) {
@@ -596,7 +601,10 @@ static PxTokenType identifierType(Scanner *scanner) {
       }
     }
     break;
-  case 'P': return checkKeyword(scanner, 1, 2, "re", TOKEN_UI_PRE);
+  case 'P':
+    // Bare `P` is the paragraph component tag; `Pre` is TOKEN_UI_PRE.
+    if (scanner->current - scanner->start == 1) return TOKEN_UI_P;
+    return checkKeyword(scanner, 1, 2, "re", TOKEN_UI_PRE);
   case 'S':
     if (scanner->current - scanner->start > 1) {
       switch (scanner->start[1]) {

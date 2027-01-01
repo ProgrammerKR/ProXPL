@@ -502,7 +502,8 @@ static int decodeInstruction(Verifier* v, int ip) {
         case OP_LAYER:
             NEED(2);
             if (!CONST_BYTE(1, true)) return -1;
-            v->minRequired[ip] = 1; /* context below the new layer */
+            /* context below the new layer is optional: top-level
+               layers have none (bound globally instead) */
             v->netDelta[ip] = 1;
             return 2;
         case OP_ACTIVATE:
@@ -528,8 +529,19 @@ static int decodeInstruction(Verifier* v, int ip) {
             if (!CONST_BYTE(1, true)) return -1;
             uint32_t target = readU32LE(code + ip + 2);
             if (!checkConstant(v, ip, target, true)) return -1;
+            NEED(10);
+            uint32_t patCount = readU32LE(code + ip + 6);
+            if (patCount > (uint32_t)INT_MAX / 4) {
+                fail(v, "resolver pattern count out of range", ip);
+                return -1;
+            }
+            NEED(10 + (int)patCount * 4);
+            for (uint32_t pi = 0; pi < patCount; pi++) {
+                uint32_t enc = readU32LE(code + ip + 10 + (int)pi * 4);
+                if (enc != 0 && !checkConstant(v, ip, enc - 1, false)) return -1;
+            }
             v->minRequired[ip] = 1; /* handler closure */
-            return 6;               /* pops handler, pushes resolver */
+            return 10 + (int)patCount * 4; /* pops handler, pushes resolver */
         }
 
         case OP_HALT:

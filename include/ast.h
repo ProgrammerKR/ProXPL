@@ -211,8 +211,8 @@ typedef struct { StmtList *try_block; char *catch_var; StmtList *catch_block; St
 typedef struct { Expr *value; } ThrowStmt;
 typedef struct { Expr *expression; } PrintStmt;
 typedef struct { char *libraryPath; char *symbolName; char *name; StringList *params; } ExternDeclStmt;
-typedef struct { char *name; StringList *params; TypeInfo returnType; } IntentDeclStmt;
-typedef struct { char *name; char *targetIntent; StmtList *body; } ResolverDeclStmt;
+typedef struct { char *name; StringList *params; StringList *paramTypes; TypeInfo returnType; } IntentDeclStmt;
+typedef struct { char *name; char *targetIntent; StmtList *body; ExprList *patterns; } ResolverDeclStmt;
 
 typedef struct { StmtList *body; char *strategy; int retryCount; StmtList *recoveryBody; char *recovery_var; } ResilientStmt;
 typedef struct { char *policyName; char *target; StmtList *rules; } PolicyDeclStmt;
@@ -332,7 +332,7 @@ Stmt *createThrowStmt(Expr *value, int line, int column);
 Stmt *createPrintStmt(Expr *expression, int line, int column);
 Stmt *createExternDeclStmt(const char *libPath, const char *symName, const char *name, StringList *params, int line, int column);
 Stmt *createIntentDeclStmt(const char *name, StringList *params, TypeInfo returnType, int line, int column);
-Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, int line, int column);
+Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, ExprList *patterns, int line, int column);
 Stmt *createResilientStmt(StmtList *body, const char *strategy, int retryCount, StmtList *recoveryBody, const char *recovery_var, int line, int column);
 Stmt *createPolicyDeclStmt(const char *policyName, const char *target, StmtList *rules, int line, int column);
 Stmt *createNodeDeclStmt(const char *name, StringList *capabilities, int line, int column);

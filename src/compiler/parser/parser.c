@@ -1183,12 +1183,27 @@ static Stmt *intentDecl(Parser *p) {
     
     consume(p, TOKEN_LEFT_PAREN, "Expect '('.");
     StringList *params = createStringList();
+    StringList *paramTypes = createStringList();
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
             Token param = consume(p, TOKEN_IDENTIFIER, "Expect parameter name.");
             char *paramStr = tokenToString(param);
             appendString(params, paramStr);
             free(paramStr);
+            // Record the optional `: type` annotation ("" when
+            // unannotated), mirroring funcDecl parameter handling.
+            char *ptype = NULL;
+            if (match(p, 1, TOKEN_COLON)) {
+                if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_VOID) || check(p, TOKEN_FUNC)) {
+                    ptype = tokenToString(advance(p));
+                    if (match(p, 1, TOKEN_LESS)) {
+                        while (!check(p, TOKEN_GREATER) && !isAtEnd(p)) advance(p);
+                        match(p, 1, TOKEN_GREATER);
+                    }
+                }
+            }
+            appendString(paramTypes, ptype ? ptype : "");
+            free(ptype);
         } while (match(p, 1, TOKEN_COMMA));
     }
     consume(p, TOKEN_RIGHT_PAREN, "Expect ')'.");
@@ -1202,6 +1217,7 @@ static Stmt *intentDecl(Parser *p) {
 
     consume(p, TOKEN_SEMICOLON, "Expect ';'.");
     Stmt *stmt = createIntentDeclStmt(name, params, returnType, nameToken.line, 0);
+    stmt->as.intent_decl.paramTypes = paramTypes;
     free(name);
     return stmt;
 }
@@ -1209,6 +1225,11 @@ static Stmt *intentDecl(Parser *p) {
 static Stmt *resolverDecl(Parser *p) {
     Token nameToken = consume(p, TOKEN_IDENTIFIER, "Expect resolver name.");
     char *name = tokenToString(nameToken);
+
+    // Two spellings: legacy `resolver N matches Intent { }` and
+    // the parenthesized `resolver N(matches Intent(patterns)) { }`
+    // used by the examples.
+    bool grouped = match(p, 1, TOKEN_LEFT_PAREN);
     
     // Check "matches"
     Token matchesTok = consume(p, TOKEN_IDENTIFIER, "Expect 'matches' keyword.");
@@ -1220,11 +1241,52 @@ static Stmt *resolverDecl(Parser *p) {
     
     Token intentTok = consume(p, TOKEN_IDENTIFIER, "Expect target intent name.");
     char *intentName = tokenToString(intentTok);
+
+    // Optional pattern list: `matches Intent(a, "/users", b) { }`.
+    // Identifiers are binders (handler parameters); string/number/
+    // bool/null literals match by value at dispatch. No parens is
+    // the legacy fallthrough form (patternless resolver).
+    ExprList *patterns = NULL;
+    if (match(p, 1, TOKEN_LEFT_PAREN)) {
+        patterns = createExprList();
+        if (!check(p, TOKEN_RIGHT_PAREN)) {
+            do {
+                if (check(p, TOKEN_IDENTIFIER)) {
+                    Token pt = advance(p);
+                    char *pname = tokenToString(pt);
+                    appendExpr(patterns, createVariableExpr(pname, pt.line, 0));
+                    free(pname);
+                } else if (check(p, TOKEN_STRING)) {
+                    Token pt = advance(p);
+                    int slen = pt.length >= 2 ? pt.length - 2 : 0;
+                    appendExpr(patterns, createLiteralExpr(
+                        OBJ_VAL(copyString(pt.start + 1, slen)), pt.line, 0));
+                } else if (check(p, TOKEN_NUMBER)) {
+                    Token pt = advance(p);
+                    appendExpr(patterns, createLiteralExpr(
+                        NUMBER_VAL(strtod(pt.start, NULL)), pt.line, 0));
+                } else if (match(p, 1, TOKEN_TRUE)) {
+                    appendExpr(patterns, createLiteralExpr(BOOL_VAL(true), previous(p).line, 0));
+                } else if (match(p, 1, TOKEN_FALSE)) {
+                    appendExpr(patterns, createLiteralExpr(BOOL_VAL(false), previous(p).line, 0));
+                } else if (match(p, 1, TOKEN_NULL)) {
+                    appendExpr(patterns, createLiteralExpr(NULL_VAL, previous(p).line, 0));
+                } else {
+                    parserError(p, "Expect resolver pattern (binder or literal).");
+                    break;
+                }
+            } while (match(p, 1, TOKEN_COMMA));
+        }
+        consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after resolver patterns.");
+    }
+    if (grouped) {
+        consume(p, TOKEN_RIGHT_PAREN, "Expect ')' after resolver match.");
+    }
     
     consume(p, TOKEN_LEFT_BRACE, "Expect '{'.");
     StmtList *body = block(p); 
     
-    Stmt *stmt = createResolverDeclStmt(name, intentName, body, nameToken.line, 0);
+    Stmt *stmt = createResolverDeclStmt(name, intentName, body, patterns, nameToken.line, 0);
     free(name);
     free(intentName);
     return stmt;
@@ -1282,13 +1344,14 @@ static Stmt *statement(Parser *p) {
 
     // Generic UI Component (fallback for other UI tokens)
     if (!isUiSoftIdent(p, peek(p).type) &&
-        match(p, 31, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
+        match(p, 35, TOKEN_UI_CONTAINER, TOKEN_UI_BUTTON, TOKEN_UI_TEXT, TOKEN_UI_INPUT, TOKEN_UI_STYLE,
               TOKEN_UI_IMAGE, TOKEN_UI_LINK, TOKEN_UI_LIST, TOKEN_UI_ITEM, TOKEN_UI_SECTION,
               TOKEN_UI_NAV, TOKEN_UI_HEADER, TOKEN_UI_FOOTER, TOKEN_UI_ICON, TOKEN_UI_FORM,
               TOKEN_UI_LABEL, TOKEN_UI_SELECT, TOKEN_UI_OPTION,
               TOKEN_UI_TABLE, TOKEN_UI_THEAD, TOKEN_UI_TBODY, TOKEN_UI_TR, TOKEN_UI_TH, TOKEN_UI_TD,
               TOKEN_UI_VIDEO, TOKEN_UI_AUDIO, TOKEN_UI_CANVAS, TOKEN_UI_PRE, TOKEN_UI_CODE,
-              TOKEN_UI_MAIN, TOKEN_UI_ASIDE)) {
+              TOKEN_UI_MAIN, TOKEN_UI_ASIDE,
+              TOKEN_UI_H1, TOKEN_UI_H2, TOKEN_UI_H3, TOKEN_UI_P)) {
         return uiComponentDecl(p);
     }
 
@@ -2553,6 +2616,14 @@ static Stmt *layerDecl(Parser *p) {
     
     StmtList *methods = createStmtList();
     while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+        // Optional `override` modifier (contextual keyword: the
+        // scanner emits a plain identifier).
+        if (check(p, TOKEN_IDENTIFIER)) {
+            Token t = peek(p);
+            if (t.length == 8 && memcmp(t.start, "override", 8) == 0) {
+                advance(p);
+            }
+        }
         if (match(p, 1, TOKEN_FUNC)) {
             appendStmt(methods, funcDecl(p, "method", false, ACCESS_PUBLIC, false, false, NULL));
         } else if (match(p, 1, TOKEN_ASYNC)) {
@@ -2593,7 +2664,14 @@ static Stmt *activateStmt(Parser *p) {
 
 static Stmt *uiAppDecl(Parser *p) {
     Token keyword = previous(p);
-    Token nameTok = consume(p, TOKEN_IDENTIFIER, "Expect App name.");
+    // App/Window names may be soft keywords (Main, ...) in UI code.
+    Token nameTok;
+    if (check(p, TOKEN_IDENTIFIER) || isIdentLikeKeyword(peek(p).type) ||
+        peek(p).type == TOKEN_UI_MAIN) {
+        nameTok = advance(p);
+    } else {
+        nameTok = consume(p, TOKEN_IDENTIFIER, "Expect App name.");
+    }
     char *name = tokenToString(nameTok);
     consume(p, TOKEN_LEFT_BRACE, "Expect '{' before App body.");
     StmtList *body = block(p);
@@ -2604,7 +2682,13 @@ static Stmt *uiAppDecl(Parser *p) {
 
 static Stmt *uiWindowDecl(Parser *p) {
     Token keyword = previous(p);
-    Token nameTok = consume(p, TOKEN_IDENTIFIER, "Expect Window name.");
+    Token nameTok;
+    if (check(p, TOKEN_IDENTIFIER) || isIdentLikeKeyword(peek(p).type) ||
+        peek(p).type == TOKEN_UI_MAIN) {
+        nameTok = advance(p);
+    } else {
+        nameTok = consume(p, TOKEN_IDENTIFIER, "Expect Window name.");
+    }
     char *name = tokenToString(nameTok);
     consume(p, TOKEN_LEFT_BRACE, "Expect '{' before Window body.");
     StmtList *body = block(p);
@@ -2657,8 +2741,46 @@ static Stmt *uiComponentDecl(Parser *p) {
 
     StmtList *children = NULL;
     if (match(p, 1, TOKEN_LEFT_BRACE)) {
-        children = block(p);
-    } else {
+        // Component children: statements/components like block(),
+        // plus bare expression children (text content such as
+        // `{ "Hello" }`, `{ visitorCount }`, or
+        // `{ "Build " + name }`) terminated by ';' or by the
+        // closing brace with no semicolon.
+        if (!enterDepth(p)) {
+            children = createStmtList();
+        } else {
+            children = createStmtList();
+            while (!check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+                int prevCurrent = p->current;
+                PxTokenType tt = peek(p).type;
+                if (tt == TOKEN_STRING || tt == TOKEN_NUMBER ||
+                    tt == TOKEN_IDENTIFIER) {
+                    Expr *e = expression(p);
+                    appendStmt(children, createExpressionStmt(e, e ? e->line : tagTok.line, 0));
+                    if (!match(p, 1, TOKEN_SEMICOLON) &&
+                        !check(p, TOKEN_RIGHT_BRACE)) {
+                        parserError(p, "Expect ';' or '}' after component child.");
+                    }
+                } else {
+                    Stmt *decl = declaration(p);
+                    if (p->panicMode) {
+                        freeStmt(decl);
+                        synchronize(p);
+                    } else if (decl) {
+                        appendStmt(children, decl);
+                    }
+                }
+                if (p->current == prevCurrent && !check(p, TOKEN_RIGHT_BRACE) && !isAtEnd(p)) {
+                    advance(p);
+                }
+            }
+            consume(p, TOKEN_RIGHT_BRACE, "Expect '}' after component children.");
+            p->depth--;
+        }
+    } else if (!check(p, TOKEN_RIGHT_BRACE)) {
+        // Bodiless component. A following ';' is consumed for the
+        // usual `Icon(...);` form; directly before the parent's
+        // '}' no terminator is needed (`{ Icon(...) }`).
         consume(p, TOKEN_SEMICOLON, "Expect ';' or '{' after component.");
     }
 

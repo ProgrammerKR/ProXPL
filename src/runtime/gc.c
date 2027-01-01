@@ -213,6 +213,11 @@ static void blackenObject(VM* pvm, Obj* object) {
             ObjResolver* resolver = (ObjResolver*)object;
             markObject(pvm, (Obj*)resolver->name);
             markObject(pvm, (Obj*)resolver->handler);
+            for (int i = 0; i < resolver->patternCount; i++) {
+                if (!resolver->patterns[i].isBinder) {
+                    markValue(pvm, resolver->patterns[i].literal);
+                }
+            }
             break;
         }
         case OBJ_CONTEXT: {
@@ -397,12 +402,16 @@ static void freeObject(VM* pvm, Obj* object) {
         case OBJ_INTENT: {
             ObjIntent* intent = (ObjIntent*)object;
             if (intent->resolvers) {
-                FREE_ARRAY(pvm, ObjClosure*, intent->resolvers, intent->resolverCapacity);
+                FREE_ARRAY(pvm, ObjResolver*, intent->resolvers, intent->resolverCapacity);
             }
             FREE(pvm, ObjIntent, object);
             break;
         }
         case OBJ_RESOLVER: {
+            ObjResolver* resolver = (ObjResolver*)object;
+            if (resolver->patterns) {
+                FREE_ARRAY(pvm, ResolverPattern, resolver->patterns, resolver->patternCount);
+            }
             FREE(pvm, ObjResolver, object);
             break;
         }

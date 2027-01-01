@@ -62,6 +62,11 @@ typedef struct {
     Compiler* compiler;
     Chunk* chunk; 
     bool hadError;
+    // >0 while generating statements inside a STMT_CONTEXT_DECL
+    // body: layers there register into the context below them on
+    // the stack; at depth 0 a layer is top-level and binds its
+    // name as a global instead.
+    int contextDepth;
 } BytecodeGen;
 
 // --- Forward Declarations ---
@@ -1449,12 +1454,15 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             writeChunk(gen->chunk, OP_CONTEXT, stmt->line);
             writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
             
-            // Generate layers
+            // Generate layers (OP_LAYER finds the context below
+            // on the stack and registers into it).
             StmtList* layers = stmt->as.context_decl.layers;
             if (layers) {
+                gen->contextDepth++;
                 for (int i = 0; i < layers->count; i++) {
                     genStmt(gen, layers->items[i]);
                 }
+                gen->contextDepth--;
             }
             
             // Define context
@@ -1485,8 +1493,16 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
                 }
             }
             
-            // Pop layer (Context already has it if OP_LAYER adds it)
-            writeChunk(gen->chunk, OP_POP, stmt->line);
+            if (gen->contextDepth > 0) {
+                // OP_LAYER already registered the layer in the
+                // context below it; just pop the stack copy.
+                writeChunk(gen->chunk, OP_POP, stmt->line);
+            } else {
+                // Top-level layer: bind its name so `activate`
+                // statements can find it (OP_DEFINE_GLOBAL pops).
+                writeChunk(gen->chunk, OP_DEFINE_GLOBAL, stmt->line);
+                writeChunk(gen->chunk, (uint8_t)nameConst, stmt->line);
+            }
             break;
         }
         case STMT_ACTIVATE: {
@@ -1539,6 +1555,28 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
 
             beginScope(gen);
             
+            // Pattern positions become handler parameters
+            // (positional locals), mirroring funcDecl handling.
+            // Literal positions get a placeholder local so binder
+            // slots stay aligned with argument positions.
+            ExprList *patterns = stmt->as.resolver_decl.patterns;
+            if (patterns) {
+                for (int i = 0; i < patterns->count; i++) {
+                    Expr *pat = patterns->items[i];
+                    if (funcCompiler.function->arity >= 255) {
+                        fprintf(stderr, "Error at line %d: Can't have more than 255 parameters.\n", stmt->line);
+                        gen->hadError = true;
+                        break;
+                    }
+                    funcCompiler.function->arity++;
+                    if (pat && pat->type == EXPR_VARIABLE) {
+                        addLocal(gen, pat->as.variable.name);
+                    } else {
+                        addLocal(gen, "");
+                    }
+                }
+            }
+            
             if (stmt->as.resolver_decl.body) {
                  for (int i=0; i < stmt->as.resolver_decl.body->count; i++) {
                     genStmt(gen, stmt->as.resolver_decl.body->items[i]);
@@ -1558,6 +1596,21 @@ static void genStmt(BytecodeGen* gen, Stmt* stmt) {
             writeChunk(gen->chunk, OP_RESOLVER, stmt->line);
             writeChunk(gen->chunk, nameConst, stmt->line);
             emitInt(gen, targetConst, stmt->line); // Operand: targetIntent
+            // Resolver patterns: count, then per position either 0
+            // (binder) or constantIndex+1 (literal matched by value).
+            {
+                int patCount = patterns ? patterns->count : 0;
+                emitInt(gen, patCount, stmt->line);
+                for (int i = 0; i < patCount; i++) {
+                    Expr *pat = patterns->items[i];
+                    if (pat && pat->type == EXPR_LITERAL) {
+                        int ci = addConstant(gen->chunk, pat->as.literal.value);
+                        emitInt(gen, ci + 1, stmt->line);
+                    } else {
+                        emitInt(gen, 0, stmt->line);
+                    }
+                }
+            }
             
             if (gen->compiler->scopeDepth > 0) {
                  addLocal(gen, stmt->as.resolver_decl.name);
@@ -1584,6 +1637,7 @@ bool generateBytecode(StmtList* statements, ObjFunction* function) {
     gen.compiler = &compiler;
     gen.chunk = &function->chunk;
     gen.hadError = false;
+    gen.contextDepth = 0;
     
     compiler.enclosing = NULL;
     compiler.function = function; 

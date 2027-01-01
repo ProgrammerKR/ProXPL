@@ -74,10 +74,21 @@ static ObjString *allocateString(char *chars, int length, uint32_t hash) {
   memcpy(string->chars, chars, length);
   string->chars[length] = '\0';
   
-  // Intern the string
-  push(&vm, OBJ_VAL(string)); // Protect from GC during tableSet
+  // Intern the string. Protect from GC during tableSet with a
+  // stack push -- but at a FULL stack push() would overflow into
+  // runtimeError (whose own string copy would recurse here).
+  // Guarantee the slot by temporarily dropping the top value.
+  bool droppedTop = false;
+  if (vm.stackTop >= vm.stack + STACK_MAX) {
+      vm.stackTop--;
+      droppedTop = true;
+  }
+  push(&vm, OBJ_VAL(string));
   tableSet(&vm.strings, string, NIL_VAL);
   pop(&vm);
+  if (droppedTop) {
+      vm.stackTop++;
+  }
   
   return string;
 }
@@ -378,24 +389,26 @@ ObjIntent *newIntent(ObjString *name, int paramCount) {
   return intent;
 }
 
-void intentAddResolver(ObjIntent* intent, ObjClosure* resolver) {
+void intentAddResolver(ObjIntent* intent, ObjResolver* resolver) {
   if (intent->resolverCapacity < intent->resolverCount + 1) {
     int oldCapacity = intent->resolverCapacity;
     intent->resolverCapacity = GROW_CAPACITY(oldCapacity);
     push(&vm, OBJ_VAL(intent));
     push(&vm, OBJ_VAL(resolver));
-    intent->resolvers = GROW_ARRAY(&vm, ObjClosure*, intent->resolvers, oldCapacity, intent->resolverCapacity);
+    intent->resolvers = GROW_ARRAY(&vm, ObjResolver*, intent->resolvers, oldCapacity, intent->resolverCapacity);
     pop(&vm);
     pop(&vm);
   }
   intent->resolvers[intent->resolverCount++] = resolver;
 }
 
-ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler) {
+ObjResolver *newResolver(ObjString *name, int targetIntentId, ObjClosure *handler, ResolverPattern *patterns, int patternCount) {
   ObjResolver *resolver = ALLOCATE_OBJ(ObjResolver, OBJ_RESOLVER);
   resolver->name = name;
   resolver->targetIntentId = targetIntentId;
   resolver->handler = handler;
+  resolver->patterns = patterns;
+  resolver->patternCount = patternCount;
   return resolver;
 }
 

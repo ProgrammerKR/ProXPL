@@ -109,6 +109,21 @@ void trackSource(VM* pvm, char* source) {
     pvm->sourceFiles[pvm->sourceCount++] = source;
 }
 
+// Resolver literal-pattern equality: numbers/strings/bools by
+// value, nil matches nil, anything else by identity.
+static bool patternLiteralEquals(Value a, Value b) {
+    if (IS_NUMBER(a) && IS_NUMBER(b)) return AS_NUMBER(a) == AS_NUMBER(b);
+    if (IS_STRING(a) && IS_STRING(b)) {
+        ObjString* sa = AS_STRING(a);
+        ObjString* sb = AS_STRING(b);
+        return sa->length == sb->length &&
+               memcmp(sa->chars, sb->chars, (size_t)sa->length) == 0;
+    }
+    if (IS_BOOL(a) && IS_BOOL(b)) return AS_BOOL(a) == AS_BOOL(b);
+    if (IS_NIL(a) && IS_NIL(b)) return true;
+    return a == b;
+}
+
 // Runtime Error Helper
 // Unwinds to the innermost matching exception handler and pushes
 // `exception` as the value OP_CATCH binds to the catch variable.
@@ -164,8 +179,24 @@ void runtimeError(VM* pvm, const char* format, ...) {
 
   pvm->hadRuntimeError = true;
 
-  if (raiseException(pvm, OBJ_VAL(copyString(message, (int)strlen(message))))) {
-    return;
+  // Copying the message allocates a string, and allocateString()
+  // roots it with push(). At a FULL stack that push overflows back
+  // into runtimeError -> copyString -> ... (infinite recursion,
+  // stack-overflow crash: the vm_stack_test overflow case).
+  // Guarantee one slot of headroom by temporarily dropping the
+  // top value; it is restored if no handler claims the exception
+  // (handler paths reset stackTop themselves).
+  bool droppedTop = false;
+  if (pvm->stackTop >= pvm->stack + STACK_MAX) {
+      pvm->stackTop--;
+      droppedTop = true;
+  }
+  bool caught = raiseException(pvm, OBJ_VAL(copyString(message, (int)strlen(message))));
+  if (caught) {
+      return;
+  }
+  if (droppedTop) {
+      pvm->stackTop++;
   }
 
 
@@ -1540,7 +1571,31 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
               runtimeError(pvm, "Stack overflow.");
               return INTERPRET_RUNTIME_ERROR;
           }
-          ObjClosure* closure = intent->resolvers[0];
+          // First matching resolver wins, in registration order:
+          // a patternless resolver matches anything (legacy); a
+          // patterned resolver needs arity equality and every
+          // literal position equal to the corresponding argument.
+          ObjClosure* closure = NULL;
+          for (int ri = 0; ri < intent->resolverCount; ri++) {
+              ObjResolver* r = intent->resolvers[ri];
+              if (r->patternCount == 0) { closure = r->handler; break; }
+              if (r->patternCount != argCount) continue;
+              bool matched = true;
+              for (int ai = 0; ai < argCount; ai++) {
+                  if (r->patterns[ai].isBinder) continue;
+                  if (!patternLiteralEquals(r->patterns[ai].literal,
+                                            stackTop[-argCount + ai])) {
+                      matched = false;
+                      break;
+                  }
+              }
+              if (matched) { closure = r->handler; break; }
+          }
+          if (closure == NULL) {
+              STORE_FRAME();
+              runtimeError(pvm, "Intent '%s' has no matching resolver.", intent->name->chars);
+              return INTERPRET_RUNTIME_ERROR;
+          }
           frame->ip = ip;
           frame = &pvm->frames[pvm->frameCount++];
           frame->closure = closure;
@@ -2273,16 +2328,28 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       STORE_FRAME();
       ObjLayer* layer = newLayer(name);
       PUSH(OBJ_VAL(layer));
-      Value contextVal = stackTop[-2];
-      if (IS_CONTEXT(contextVal)) {
+      // Register into the context below, if any. At top level
+      // there may be nothing below (stackTop-2 would read out of
+      // bounds); the layer is then bound by OP_DEFINE_GLOBAL.
+      if (stackTop - 2 >= pvm->stack && IS_CONTEXT(stackTop[-2])) {
           STORE_FRAME();
-          tableSet(&AS_CONTEXT(contextVal)->layers, name, OBJ_VAL(layer));
+          tableSet(&AS_CONTEXT(stackTop[-2])->layers, name, OBJ_VAL(layer));
       }
       DISPATCH();
   }
   
   CASE_OP(OP_ACTIVATE) {
       Value contextVal = *(--stackTop);
+      if (IS_LAYER(contextVal)) {
+          // Activating a bare layer: wrap it in a temporary
+          // context so contextual dispatch finds its methods.
+          // (The layer value itself stays rooted via its global.)
+          ObjLayer* layer = AS_LAYER(contextVal);
+          STORE_FRAME();
+          ObjContext* tempContext = newContext(layer->name);
+          tableSet(&tempContext->layers, layer->name, contextVal);
+          contextVal = OBJ_VAL(tempContext);
+      }
       if (!IS_CONTEXT(contextVal)) {
           STORE_FRAME();
           runtimeError(pvm, "Can only activate contexts.");
@@ -2331,18 +2398,48 @@ static InterpretResult runExImpl(VM* pvm, int targetFrameCount) {
       }
       
       ObjClosure* handler = AS_CLOSURE(handlerVal);
+
+      // Resolver patterns: count then one int32 per position
+      // (0 = binder, else constantIndex+1 for a literal pattern).
+      uint32_t patCount = 0;
+      patCount |= ((uint32_t)*ip++);
+      patCount |= ((uint32_t)*ip++ << 8);
+      patCount |= ((uint32_t)*ip++ << 16);
+      patCount |= ((uint32_t)*ip++ << 24);
+      ResolverPattern* patterns = NULL;
+      if (patCount > 0) {
+          patterns = GROW_ARRAY(pvm, ResolverPattern, NULL, 0, (int)patCount);
+          for (uint32_t pi = 0; pi < patCount; pi++) {
+              uint32_t enc = 0;
+              enc |= ((uint32_t)*ip++);
+              enc |= ((uint32_t)*ip++ << 8);
+              enc |= ((uint32_t)*ip++ << 16);
+              enc |= ((uint32_t)*ip++ << 24);
+              if (enc == 0) {
+                  patterns[pi].isBinder = true;
+                  patterns[pi].literal = NIL_VAL;
+              } else if (enc - 1 >= (uint32_t)frame->closure->function->chunk.constants.count) {
+                  reallocate(pvm, patterns, sizeof(ResolverPattern) * patCount, 0);
+                  runtimeError(pvm, "Resolver pattern constant out of bounds.");
+                  return INTERPRET_RUNTIME_ERROR;
+              } else {
+                  patterns[pi].isBinder = false;
+                  patterns[pi].literal =
+                      frame->closure->function->chunk.constants.values[enc - 1];
+              }
+          }
+      }
       ObjString* targetIntentName = AS_STRING(frame->closure->function->chunk.constants.values[targetConst]);
       
       Value intentVal;
+      ObjResolver* resolver = newResolver(name, (int)targetConst, handler, patterns, (int)patCount);
       if (tableGet(&pvm->globals, targetIntentName, &intentVal) && IS_INTENT(intentVal)) {
           ObjIntent* intent = AS_INTENT(intentVal);
-          intentAddResolver(intent, handler);
+          intentAddResolver(intent, resolver);
       } else {
           runtimeError(pvm, "Target intent '%s' not found.", targetIntentName->chars);
           return INTERPRET_RUNTIME_ERROR;
       }
-      
-      ObjResolver* resolver = newResolver(name, (int)targetConst, handler);
       stackTop--;
       PUSH(OBJ_VAL(resolver));
       DISPATCH();

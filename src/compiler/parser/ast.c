@@ -564,11 +564,12 @@ Stmt *createIntentDeclStmt(const char *name, StringList *params, TypeInfo return
   return stmt;
 }
 
-Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, int line, int column) {
+Stmt *createResolverDeclStmt(const char *name, const char *targetIntent, StmtList *body, ExprList *patterns, int line, int column) {
   Stmt *stmt = allocStmt(STMT_RESOLVER_DECL, line, column);
   stmt->as.resolver_decl.name = name ? strdup(name) : NULL;
   stmt->as.resolver_decl.targetIntent = targetIntent ? strdup(targetIntent) : NULL;
   stmt->as.resolver_decl.body = body;
+  stmt->as.resolver_decl.patterns = patterns;
   return stmt;
 }
 
@@ -924,12 +925,14 @@ void freeStmt(Stmt *stmt) {
   case STMT_INTENT_DECL:
     free(stmt->as.intent_decl.name);
     freeStringList(stmt->as.intent_decl.params);
+    freeStringList(stmt->as.intent_decl.paramTypes);
     freeTypeInfoFields(&stmt->as.intent_decl.returnType);
     break;
   case STMT_RESOLVER_DECL:
     free(stmt->as.resolver_decl.name);
     free(stmt->as.resolver_decl.targetIntent);
     freeStmtList(stmt->as.resolver_decl.body);
+    freeExprList(stmt->as.resolver_decl.patterns);
     break;
   case STMT_RESILIENT:
     freeStmtList(stmt->as.resilient.body);

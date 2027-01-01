@@ -1,0 +1,79 @@
+// Regression tests for resolver patterns:
+//
+//   resolver Name(matches Intent(binder, "/literal", binder)) { ... }
+//
+// Binders become handler parameters; literal positions match by
+// value at dispatch; resolvers are tried in registration order
+// and the first match wins. A patternless resolver matches
+// anything (legacy `matches Intent { }` form). Also covers
+// intent parameter annotations (`intent I(x: int);`), which the
+// parser previously rejected.
+
+func assertEq(actual, expected, message) {
+    if (actual == expected) {
+        print("PASS: " + message);
+    } else {
+        print("FAIL: " + message + " (got " + to_string(actual) + ", want " + to_string(expected) + ")");
+        exit(1);
+    }
+}
+
+// Binder dispatch: arguments bind by position.
+intent LogEvent(message: string, level: string);
+resolver HandleLog(matches LogEvent(m, l)) {
+    return "[" + l + "] " + m;
+}
+assertEq(LogEvent("hello", "info"), "[info] hello", "binder pattern binds positional args");
+
+// Literal routing: first match wins; binder-only resolver is the
+// fallthrough for non-matching paths.
+intent RouteGet(path: string);
+resolver GetUsers(matches RouteGet("/users")) {
+    return "users-list";
+}
+resolver RouteNotFound(matches RouteGet(p)) {
+    return "404:" + p;
+}
+assertEq(RouteGet("/users"), "users-list", "literal pattern matches exact path");
+assertEq(RouteGet("/bogus"), "404:/bogus", "binder fallthrough catches other paths");
+
+// Mixed literal + binder: the binder must bind the SECOND
+// argument (slot alignment across a literal position).
+intent RoutePost(path: string, body: dict);
+resolver PostUser(matches RoutePost("/users", b)) {
+    return b["name"];
+}
+assertEq(RoutePost("/users", {"name": "Dave"}), "Dave", "mixed literal+binder binds second argument");
+
+// Numeric literal patterns match by value.
+intent Answer(n: int);
+resolver FortyTwo(matches Answer(42)) {
+    return "yes";
+}
+resolver OtherAnswer(matches Answer(n)) {
+    return "no";
+}
+assertEq(Answer(42), "yes", "numeric literal pattern matches");
+assertEq(Answer(7), "no", "numeric literal mismatch falls through");
+
+// No matching resolver is a catchable runtime error.
+intent Strict(x: int);
+resolver OnlyOne(matches Strict(1)) {
+    return "one";
+}
+let noMatchMsg = "";
+try {
+    Strict(2);
+} catch (e) {
+    noMatchMsg = e;
+}
+assertEq(noMatchMsg, "Intent 'Strict' has no matching resolver.", "no-match intent raises catchable error");
+
+// Legacy patternless resolver still matches anything.
+intent Legacy(x);
+resolver LegacyAll matches Legacy {
+    return "legacy";
+}
+assertEq(Legacy(123), "legacy", "patternless resolver matches any arguments");
+
+print("ALL RESOLVER PATTERN TESTS PASSED");
